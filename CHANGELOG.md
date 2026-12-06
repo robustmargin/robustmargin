@@ -7,6 +7,11 @@ minor release may change the public API, and every such change carries a migrati
 
 ## [Unreleased]
 
+### Changed
+- The README opens with a PyPI badge and names the author. The package metadata adds an author
+  homepage link and the keywords `robustness-margin` and `threshold-estimation`. No code or
+  returned number changes.
+
 ## [0.4.0] — 2026-11-20
 
 ### Added

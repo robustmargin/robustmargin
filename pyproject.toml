@@ -19,6 +19,8 @@ authors = [{ name = "Babak Badkoubeh" }]
 dynamic = ["version"]
 keywords = [
     "ai-safety",
+    "robustness-margin",
+    "threshold-estimation",
     "ai-evaluation",
     "robustness",
     "stress-testing",
@@ -73,6 +75,7 @@ Changelog = "https://github.com/robustmargin/robustmargin/blob/main/CHANGELOG.md
 Issues = "https://github.com/robustmargin/robustmargin/issues"
 DOI = "https://doi.org/10.5281/zenodo.23585829"
 "Author ORCID" = "https://orcid.org/0009-0005-3586-7901"
+Author = "https://badkoubeh.github.io/"
 
 [tool.setuptools.packages.find]
 where = ["src"]

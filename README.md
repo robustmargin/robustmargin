@@ -1,14 +1,16 @@
 # robustmargin
+[![PyPI](https://img.shields.io/pypi/v/robustmargin)](https://pypi.org/project/robustmargin/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23585829.svg)](https://doi.org/10.5281/zenodo.23585829)
 
 **Robustness margins for AI safety evaluation: how much stress an AI system takes before it
 fails, with a confidence interval.**
 
-robustmargin is a robustness calculation engine. AI systems are usually evaluated by a success
-rate under nominal conditions; a safety case needs a different number: how far conditions can
-degrade before the system starts to fail, and how sure we are of that point. robustmargin
-estimates that robustness margin, with a confidence interval, from stress tests at increasing
-severity, scored pass/fail or on a continuous scale.
+robustmargin is an open-source Python package for robustness evaluation, written by [Babak
+Badkoubeh](https://badkoubeh.github.io/). It is a robustness calculation engine. AI systems are
+usually evaluated by a success rate under nominal conditions; a safety case needs a different
+number: how far conditions can degrade before the system starts to fail, and how sure we are of that
+point. robustmargin estimates that robustness margin, with a confidence interval, from stress tests
+at increasing severity, scored pass/fail or on a continuous scale.
 
 It is model-agnostic and framework-free: it sees only severities and outcomes (success counts or
 real-valued scores), and needs no GPU and no ML framework. That makes it usable wherever
