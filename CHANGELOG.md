@@ -11,6 +11,9 @@ minor release may change the public API, and every such change carries a migrati
 - The README opens with a PyPI badge and names the author. The package metadata adds an author
   homepage link and the keywords `robustness-margin` and `threshold-estimation`. No code or
   returned number changes.
+- The `CITATION.cff` abstract, which GitHub's citation panel and the Zenodo archive of each release
+  display, describes the package's use in AI safety and RL post-training robustness evaluation and
+  links PyPI. Its keywords add `AI safety`, `RL post-training` and `robustness evaluation`.
 
 ## [0.4.0] — 2026-11-20
 

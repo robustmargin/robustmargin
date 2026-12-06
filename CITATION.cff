@@ -11,16 +11,32 @@ license: Apache-2.0
 repository-code: "https://github.com/robustmargin/robustmargin"
 url: "https://pypi.org/project/robustmargin/"
 abstract: >-
-  robustmargin estimates robustness margins with confidence intervals via
-  dose-response threshold estimation. It fits binomial dose-response models
-  with probit, logit or complementary log-log links to success counts, and
-  Gaussian least-squares curves to real-valued scores, observed at increasing
-  severity levels, and reports the severity at which performance crosses a
-  chosen level, with profile-likelihood or delta-method intervals. When the
-  data cannot support an estimate, a threshold beyond the tested range is
-  reported as an exact censoring bound and a failed fit is flagged rather
-  than given a number. It is domain-neutral and needs no GPU or
-  machine-learning framework.
+  robustmargin is an open-source Python package for robustness evaluation in
+  AI safety. Standard evaluations report a success rate under nominal
+  conditions; a safety case needs a different number: how much stress a
+  model or policy tolerates before it fails, and how certain that estimate
+  is. robustmargin estimates this robustness margin from stress tests run at
+  increasing severity (input noise, perturbations, disturbances,
+  distribution shift), scored pass/fail or on a continuous scale. It uses
+  dose-response threshold estimation: binomial and Gaussian dose-response
+  fits and model-free isotonic fits, with profile-likelihood, delta-method
+  or bootstrap confidence intervals.
+
+  A typical use is evaluating RL post-training: comparing a checkpoint
+  before and after post-training (for example RLHF or GRPO) through a
+  confidence interval on the ratio of their robustness margins (Fieller or
+  log-delta). A claim that post-training improved robustness, or quietly
+  moved the failure point, then carries quantified uncertainty. Clustered
+  and paired inference handles checkpoints evaluated on the same scenarios,
+  and simulation-based design planning sizes an evaluation for the interval
+  width needed before it runs. When the data cannot support an estimate, a
+  threshold beyond the tested range is reported as a censored bound and a
+  failed fit is flagged rather than given a number. The package is
+  model-agnostic and framework-free (numpy, scipy and statsmodels; no GPU or
+  ML framework), and applies to language-model policies, physical AI and
+  other safety-critical systems.
+
+  Install from PyPI: https://pypi.org/project/robustmargin/
 keywords:
   - dose-response
   - threshold estimation
@@ -28,3 +44,6 @@ keywords:
   - confidence intervals
   - binomial regression
   - statistics
+  - AI safety
+  - RL post-training
+  - robustness evaluation
