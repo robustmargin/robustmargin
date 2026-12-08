@@ -15,6 +15,24 @@ minor release may change the public API, and every such change carries a migrati
   display, describes the package's use in AI safety and RL post-training robustness evaluation and
   links PyPI. Its keywords add `AI safety`, `RL post-training` and `robustness evaluation`.
 
+### Fixed
+- **Profile intervals with estimated asymptotes reach a near-step constrained maximum.** The
+  constrained maximum at a candidate threshold can be a near-step transition between two tested
+  levels. It sits in a basin narrower than the grid used to place the inner fit's starts, so the
+  inner fit could miss it, and the reported bound came out too narrow while the status was `OK`.
+  - One reproducing design: log axis, cloglog, both asymptotes estimated, `absolute(0.66)`,
+    level 0.9. It reported an upper bound of 10.890, where the profile stays below the chi-square
+    target up to the tested level 11.612.
+  - The inner fit now also starts from the step curves through the target at that threshold.
+    Their plateaus sit at the pooled success rates of the cells on either side, with the nearest
+    cell on either side optionally left out of the pools.
+  - These starts are added to the existing ones, so the profile log-likelihood at each candidate
+    threshold can only rise. A new start that fails counts toward the existing "alternative
+    start(s) … skipped" warning, like any other alternative start.
+  - Over a 300-design random sweep, 24 of 1800 interval sides moved outward, each by at most
+    1e-7 relative, toward a tested level. No side moved inward, and no status changed.
+  - This addresses the first item under 0.4.0's known limitations.
+
 ## [0.4.0] — 2026-11-20
 
 ### Added

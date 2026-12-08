@@ -2233,15 +2233,12 @@ def test_alternatives_still_run_at_the_estimate_and_where_the_first_run_is_outsi
 #
 # Five designs, both asymptotes estimated, on which independent attained-likelihood witnesses show
 # the profile deviance is below the chi-square target well beyond the bound a single-start inner
-# fit reports. The witnesses hold (the witness test below). The profile's inner fit now reaches
-# the far-extrapolation cases ``wall-a`` to ``wall-d``, whose bound test passes. ``wall-b`` has a
-# target that moves with the upper asymptote, so no wall start applies; it is reached by the wall
-# witness instead: the wall refit's curve, with the lower asymptote that puts it through the
-# target at ``theta``, is an attained value there (``_wall_witness_llf``). One case remains a
-# known miss and is strict xfail, so a fix turns it into XPASS, which fails the suite until the
-# marker is removed:
-#
-# * ``step`` is a basin narrower than the starting grid, which no start lands in.
+# fit reports. The witnesses hold (the witness test below). The profile's inner fit reaches the
+# step basin and the far-extrapolation cases ``wall-a`` to ``wall-d``, and the bound test checks
+# the reported ``hi`` against each witnessed extent. ``wall-b`` has a target that moves with the
+# upper asymptote, so no wall start applies; it is reached by the wall witness instead: the wall
+# refit's curve, with the lower asymptote that puts it through the target at ``theta``, is an
+# attained value there (``_wall_witness_llf``).
 #
 # * ``step``: the profile is flat at ``g = -0.1196`` from 10.85 up to the tested level
 #   11.612, where the best curve is a step between 2.078 and 11.612. Witness:
@@ -2451,8 +2448,8 @@ def test_witness_keeps_the_deviance_negative_beyond_the_reported_upper_bound(nam
     """Oracle: an explicit feasible curve per case (``_step_witness_llf`` for the step case,
     ``_wall_deviance`` for the far-extrapolation cases). Its attained log-likelihood is a lower
     bound on the profile maximum, so ``g < 0`` at each witness proves the true interval extends
-    to it. The reported bounds are 10.89, 847.8, 1325.3, 1371.4 and 646.8, all below the first
-    witness. This test is not expected to fail."""
+    to it. The reported upper bound of each case is checked against these witnesses in the
+    test below."""
     case = _UNDER_COVERED[name]
     for x in case.witnesses:
         assert _witness_deviance(name, x) < case.ceiling, x
@@ -2464,20 +2461,10 @@ def _under_covered_upper_bound(name: str) -> Threshold:
     return threshold(fit, definition=case.definition, interval_method="profile", level=case.level)
 
 
-def _expect_inner_fit_miss(reason: str) -> Any:
-    return [
-        pytest.mark.slow,
-        pytest.mark.xfail(strict=True, reason=reason),
-    ]
-
-
-_STEP_MISS = "inner fit misses a step basin narrower than the starting grid"
-
-
 @pytest.mark.parametrize(
     "name",
     [
-        pytest.param("step", marks=_expect_inner_fit_miss(_STEP_MISS)),
+        pytest.param("step", marks=pytest.mark.slow),
         pytest.param("wall-a", marks=pytest.mark.slow),
         pytest.param("wall-b", marks=pytest.mark.slow),
         pytest.param("wall-c", marks=pytest.mark.slow),
@@ -2486,8 +2473,8 @@ _STEP_MISS = "inner fit misses a step basin narrower than the starting grid"
 )
 def test_upper_bound_reaches_the_witnessed_extent_or_the_side_is_open(name: str) -> None:
     """The reported ``hi`` reaches the extent the witnesses prove (``_UnderCoveredCase.bound``), or
-    the upper side is open. ``step`` is a known miss (strict xfail: a fix makes it XPASS, and the
-    marker is then to be removed)."""
+    the upper side is open. For ``step`` that extent is the tested level 11.612, which a basin
+    narrower than the starting grid sits against."""
     result = _under_covered_upper_bound(name)
 
     assert result.hi is None or result.hi >= _UNDER_COVERED[name].bound
@@ -2746,24 +2733,91 @@ def test_fixed_unit_range_profile_interval_is_identical_with_the_witness_removed
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    ("name", "lo"),
-    [
-        ("wall-a", 36.922000038829026),
-        ("wall-b", 83.58524238673716),
-        ("wall-c", 60.06500021392489),
-        ("wall-d", 67.40000030091022),
-    ],
-)
-def test_lower_bound_of_the_far_extrapolation_designs_is_unchanged_by_the_witness(
-    name: str, lo: float
-) -> None:
+def test_lower_bound_of_wall_b_is_unchanged_by_the_witness() -> None:
     """The witness can only raise the profile log-likelihood at a tested level, never lower it,
-    and it adds nothing on the lower side of the estimate. The lower end-points of the four wall
-    designs equal the values computed before the witness existed (relative ``1e-9``)."""
+    and it adds nothing on the lower side of the estimate. The lower end-point of wall-b is a
+    genuine crossing and equals the value computed before the witness existed (relative
+    ``1e-9``)."""
+    result = _under_covered_upper_bound("wall-b")
+
+    assert result.lo == pytest.approx(83.58524238673716, rel=1.0e-9)
+
+
+# Tested level, decreasing frame: the cell the best transition is squeezed against.
+_SQUEEZED_LEVEL = {"wall-a": 36.922, "wall-c": 60.065, "wall-d": 67.4}
+
+
+@dataclass(frozen=True)
+class _Squeeze:
+    upper: float  # left cells pooled (the cell too, where ``at_cell`` is None)
+    lower: float  # right cells pooled
+    at_cell: float | None  # the curve's value at the tested level, None: at ``upper``
+    target: float  # decreasing frame
+    llf: float  # the explicit curve's log-likelihood at ``delta = 1e-8``
+    deviance: float  # against the case's chi-square target, to ``2e-3``
+
+
+_SQUEEZES = {
+    # Cells at 0, 4.915, 19.341 pooled at 49 / 60, the cell at 36.922 at 8 / 20, the two right
+    # cells pooled at 1 / 8.
+    "wall-a": _Squeeze(49.0 / 60.0, 0.125, 8.0 / 20.0, 0.211, -11.0394853757869, -0.716),
+    # Cells up to and including 60.065 pooled at 53 / 60, the two right cells pooled at 10 / 20.
+    "wall-c": _Squeeze(53.0 / 60.0, 0.5, None, 0.504, -9.462971866699803, -0.736),
+    # Cells up to 30.255 pooled at 357 / 400, the cell at 67.4 at 58 / 100. The lower asymptote
+    # is the target less a relative 1e-6, because the curve has to pass through the target above
+    # it (the right cells' 68 / 200 is above the target).
+    "wall-d": _Squeeze(
+        357.0 / 400.0, 0.285 * (1.0 - 1.0e-6), 0.58, 0.285, -21.076198730671837, -1.598
+    ),
+}
+
+
+def _squeezed_llf(name: str, delta: float) -> float:
+    """Log-likelihood of an explicit curve (decreasing frame, the case's link) through the target
+    at ``cell + delta``: the plateaus of ``_SQUEEZES``, with the scale ``s`` that puts the curve
+    at ``at_cell`` at the cell and at the target ``delta`` later (a step of 40 in the standardised
+    coordinate where the cell sits at ``upper``). Written here from the counts, with no package
+    helper."""
+    design = _UNDER_COVERED[name].design
+    sq = _SQUEEZES[name]
+    span = sq.upper - sq.lower
+    z_target = _inv_cdf((sq.upper - sq.target) / span, design.link)
+    if sq.at_cell is None:
+        z_cell = z_target - 40.0
+    else:
+        z_cell = _inv_cdf((sq.upper - sq.at_cell) / span, design.link)
+    s = delta / (z_target - z_cell)
+    mu = _SQUEEZED_LEVEL[name] + delta - s * z_target
+    with np.errstate(all="ignore"):
+        return float(_llf(design, mu=mu, s=s, upper=sq.upper, lower=sq.lower))
+
+
+@pytest.mark.parametrize("name", list(_SQUEEZES))
+def test_squeezed_curve_has_the_recorded_likelihood_and_a_negative_deviance(name: str) -> None:
+    """The oracle for the lower end-point of the three far-extrapolation designs it applies to:
+    just above the tested level (``_SQUEEZED_LEVEL``) an explicit feasible curve attains the
+    recorded log-likelihood (a lower bound on the profile maximum there), and its deviance against
+    the case's chi-square target is negative."""
+    case = _UNDER_COVERED[name]
+    llf_curve = _squeezed_llf(name, 1.0e-8)
+
+    assert llf_curve == pytest.approx(_SQUEEZES[name].llf, abs=1.0e-9)
+    deviance = _deviance_over(case.design, llf_curve, case.level)
+    assert deviance < 0.0
+    assert deviance == pytest.approx(_SQUEEZES[name].deviance, abs=2.0e-3)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", list(_SQUEEZED_LEVEL))
+def test_lower_bound_of_a_squeezed_design_is_the_tested_level_it_squeezes_to(name: str) -> None:
+    """The deviance is negative just above the tested level (the oracle above), so the lower
+    bound of the profile interval sits at that level, from above by no more than ``1e-9``
+    relative."""
+    level = _SQUEEZED_LEVEL[name]
     result = _under_covered_upper_bound(name)
 
-    assert result.lo == pytest.approx(lo, rel=1.0e-9)
+    assert result.lo is not None
+    assert level < result.lo <= level * (1.0 + 1.0e-9)
 
 
 def _decreasing_absolute_fit() -> Fit:
@@ -2850,3 +2904,411 @@ def test_estimated_profile_below_the_wall_curve_is_the_same_with_the_witness_rem
 
     assert returned == [None]
     assert with_witness == without
+
+
+# ------------------------------------------------------------------------------------------
+# Seeds at the step split of the cells (the narrow basin of ``step`` above)
+#
+# The step case's maximum for a ``theta`` between two design cells pools the cells left of
+# ``theta`` at the upper plateau and those right of it at the lower plateau, so it sits at the
+# pooled rates, not at a point of the scan grid. ``_theta_step_seeds`` returns those split
+# configurations as ``(z*, extra)`` seeds in the chart's own decreasing frame. The expected
+# values below are computed from the counts directly, with no package helper.
+# ------------------------------------------------------------------------------------------
+
+_STEP_THETA = math.log(11.3)
+
+
+def _step_first_chart(
+    design: _Design, definition: Definition, theta: float
+) -> iv._MuSubstitutedLogLikelihood:
+    """The first chart of the profile inner fit for the decreasing view of ``design``, built as
+    ``_estimated_profile_llf`` builds it."""
+    fit = _mirror_fit(_increasing_fit(design))
+    assert fit.params is not None
+    severity, successes, trials = iv._cells_to_arrays(iv._count_cells(fit))
+    lower_param = fit.params["lower"]
+    upper_param = fit.params["upper"]
+    return iv._MuSubstitutedLogLikelihood(
+        theta=theta,
+        definition=definition,
+        severity=severity,
+        successes=successes,
+        trials=trials,
+        scale=fit.axis.scale,
+        link=fit.link,
+        estimate_lower=not lower_param.fixed,
+        estimate_upper=not upper_param.fixed,
+        lower_value=lower_param.value if lower_param.fixed else math.nan,
+        upper_value=upper_param.value if upper_param.fixed else math.nan,
+    )
+
+
+def _expected_step_seed(u: float, lower: float, a: float) -> tuple[float, float]:
+    """``(z*, share)`` of the cloglog curve through ``(theta, a)`` with asymptotes ``(u, lower)``
+    in the decreasing frame, the absolute chart's ``u = a + t F``, ``l = a - t S``, share
+    ``t / min((1 - a) / F, a / S)``."""
+    f = (u - a) / (u - lower)
+    z_star = math.log(-math.log(1.0 - f))
+    s = 1.0 - f
+    t = (u - a) / f
+    t_max = min((1.0 - a) / f, a / s)
+    return z_star, t / t_max
+
+
+def _step_case() -> tuple[_Design, Definition]:
+    case = _UNDER_COVERED["step"]
+    return case.design, Definition.absolute(1.0 - case.definition.value)
+
+
+def test_theta_step_seeds_include_the_pooled_split_at_the_step_basin() -> None:
+    """At ``theta = log 11.3`` the cells at 0 and 2.078 pool at ``u = 451 / 600`` and the cells
+    from 11.612 up either all pool at ``l = 308 / 1500`` or leave 11.612 free, pooling the rest at
+    ``l = 241 / 1200``. The seeds carry the ``z*`` and the logit of the share of each split."""
+    design, definition = _step_case()
+    chart = _step_first_chart(design, definition, _STEP_THETA)
+    a = definition.value
+    u = 451.0 / 600.0
+    expected = [
+        _expected_step_seed(u, 308.0 / 1500.0, a),
+        _expected_step_seed(u, 241.0 / 1200.0, a),
+    ]
+
+    seeds = iv._theta_step_seeds(chart)
+
+    for z_star, share in expected:
+        assert any(
+            abs(z - z_star) < 1.0e-3 and len(extra) == 1 and abs(expit(extra[0]) - share) < 1.0e-3
+            for z, extra in seeds
+        ), (z_star, share, seeds)
+
+
+def test_theta_step_seeds_have_no_duplicates() -> None:
+    design, definition = _step_case()
+    seeds = iv._theta_step_seeds(_step_first_chart(design, definition, _STEP_THETA))
+
+    assert seeds
+    assert len(set(seeds)) == len(seeds)
+
+
+def test_theta_step_seeds_are_empty_where_the_target_is_outside_every_split() -> None:
+    """Target 0.9 is above every pooled upper plateau (at most 0.78), so no split is feasible;
+    the helper drops them without raising."""
+    design, _ = _step_case()
+    chart = _step_first_chart(design, Definition.absolute(0.9), _STEP_THETA)
+
+    assert iv._theta_step_seeds(chart) == []
+
+
+def test_theta_step_seeds_are_empty_for_a_one_estimated_chart_with_the_target_below_the_lower() -> (
+    None
+):
+    """Lower fixed at 0.1, upper estimated: target 0.05 is below the fixed lower plateau, so
+    nothing is feasible and nothing is raised."""
+    design, _ = _step_case()
+    chart = _step_first_chart(replace(design, lower=0.1), Definition.absolute(0.05), _STEP_THETA)
+
+    assert iv._theta_step_seeds(chart) == []
+
+
+def test_theta_step_seeds_of_a_one_estimated_chart_have_no_free_coordinate() -> None:
+    """Lower fixed at 0.1, upper estimated: the pooled upper plateaus are 451 / 600 and 234 / 300
+    (the cell at 2.078 free) and ``z*`` is the inverse CDF of ``(u - a) / (u - l)``; ``extra`` is
+    ``()``."""
+    design, definition = _step_case()
+    chart = _step_first_chart(replace(design, lower=0.1), definition, _STEP_THETA)
+    a = definition.value
+
+    seeds = iv._theta_step_seeds(chart)
+
+    assert seeds
+    assert all(extra == () for _, extra in seeds)
+    for u in (451.0 / 600.0, 234.0 / 300.0):
+        z_star = math.log(-math.log(1.0 - (u - a) / (u - 0.1)))
+        assert any(abs(z - z_star) < 1.0e-3 for z, _ in seeds), (z_star, seeds)
+
+
+@pytest.mark.slow
+def test_inner_fit_attains_the_step_likelihood_at_the_step_basin() -> None:
+    """Oracle: ``_step_witness_llf`` is an explicit feasible curve, so its log-likelihood is a
+    lower bound on the constrained maximum at ``x = 11.3``. With the alternatives running (no
+    ``llf_hat`` or ``chi2_target``) the inner fit reaches it to within ``1e-6 * (1 + |llf|)``."""
+    case = _UNDER_COVERED["step"]
+    design, definition = _step_case()
+    x = 11.3
+    fit = _mirror_fit(_increasing_fit(design))
+    with np.errstate(all="ignore"):
+        llf_step = _step_witness_llf(design, x, case.target_of)
+
+    ell_p = iv._estimated_profile_llf(math.log(x), fit=fit, definition=definition)
+
+    assert ell_p is not None
+    assert ell_p >= llf_step - 1.0e-6 * (1.0 + abs(llf_step)), (ell_p, llf_step)
+
+
+@pytest.mark.slow
+def test_inner_fit_reaches_the_squeezed_curve_just_above_the_lower_tested_level() -> None:
+    """Oracle: at ``theta = 36.922 + 1e-8`` (decreasing frame, as the profile uses it) the
+    explicit squeezed curve of ``_squeezed_llf`` is feasible, so its log-likelihood
+    ``-11.0394853757869`` is a lower bound on the constrained maximum. With the alternatives
+    running (no ``llf_hat`` or ``chi2_target``) the inner fit reaches it to within
+    ``1e-6 * (1 + |llf|)``."""
+    case = _UNDER_COVERED["wall-a"]
+    fit = _mirror_fit(_increasing_fit(case.design))
+    definition = Definition.absolute(1.0 - case.definition.value)
+    llf_curve = _squeezed_llf("wall-a", 1.0e-8)
+
+    ell_p = iv._estimated_profile_llf(
+        _SQUEEZED_LEVEL["wall-a"] + 1.0e-8, fit=fit, definition=definition
+    )
+
+    assert ell_p is not None
+    assert ell_p >= llf_curve - 1.0e-6 * (1.0 + abs(llf_curve)), (ell_p, llf_curve)
+
+
+# --- seeds for the other definitions, a linear axis, and the profile never lowered ----------
+
+
+def _split_configs(
+    successes: NDArray[np.float64],
+    trials: NDArray[np.float64],
+    axis: NDArray[np.float64],
+    theta: float,
+    *,
+    lower: float | None,
+    upper: float | None,
+) -> list[tuple[float, float]]:
+    """``(lower, upper)`` plateaus of the three pooled splits at ``theta``: every cell pooled by
+    side, the nearest cell above left out, the nearest cell below left out. ``None`` for an
+    asymptote means it is estimated (pooled); otherwise it keeps its value. Written from the
+    counts, with no package helper."""
+    left = [i for i in range(len(axis)) if axis[i] < theta]
+    right = [i for i in range(len(axis)) if axis[i] > theta]
+    omits: list[set[int]] = [set()]
+    if right:
+        omits.append({min(right, key=lambda i: axis[i])})
+    if left:
+        omits.append({max(left, key=lambda i: axis[i])})
+    out: list[tuple[float, float]] = []
+    for omit in omits:
+        lo_cells = [i for i in right if i not in omit]
+        up_cells = [i for i in left if i not in omit]
+        if (lower is None and not lo_cells) or (upper is None and not up_cells):
+            continue
+        low = float(successes[lo_cells].sum() / trials[lo_cells].sum()) if lower is None else lower
+        up = float(successes[up_cells].sum() / trials[up_cells].sum()) if upper is None else upper
+        out.append((low, up))
+    return out
+
+
+def _chart_axis(chart: iv._MuSubstitutedLogLikelihood) -> NDArray[np.float64]:
+    if chart.scale == "log":
+        with np.errstate(divide="ignore"):
+            return np.log(chart.severity)
+    return np.asarray(chart.severity, dtype=np.float64)
+
+
+def _seed_asymptotes(
+    chart: iv._MuSubstitutedLogLikelihood, seed: tuple[float, tuple[float, ...]]
+) -> tuple[float, float]:
+    asymptotes = iv._zstar_chart_asymptotes(
+        seed[0],
+        np.asarray(seed[1], dtype=np.float64),
+        definition=chart.definition,
+        link=chart.link,
+        estimate_lower=chart.estimate_lower,
+        estimate_upper=chart.estimate_upper,
+        lower_value=chart.lower_value,
+        upper_value=chart.upper_value,
+    )
+    assert asymptotes is not None, seed
+    return asymptotes
+
+
+def _assert_seeds_are_the_pooled_splits(chart: iv._MuSubstitutedLogLikelihood) -> None:
+    """Every feasible pooled split has a seed that the ``z*`` chart maps back to its plateaus,
+    every seed maps to a pooled split, and the curve of each seed meets the target at ``theta``."""
+    seeds = iv._theta_step_seeds(chart)
+    configs = []
+    for low, up in _split_configs(
+        chart.successes,
+        chart.trials,
+        _chart_axis(chart),
+        chart.theta,
+        lower=None if chart.estimate_lower else chart.lower_value,
+        upper=None if chart.estimate_upper else chart.upper_value,
+    ):
+        target = iv._target_for(chart.definition, upper=up, lower=low)
+        if 0.0 <= low < target < up <= 1.0:
+            configs.append((low, up))
+    assert configs
+    mapped = [_seed_asymptotes(chart, seed) for seed in seeds]
+    for seed, (low, up) in zip(seeds, mapped, strict=True):
+        cdf = float(_vec_cdf(np.array([seed[0]]), chart.link)[0])
+        target = iv._target_for(chart.definition, upper=up, lower=low)
+        assert up - (up - low) * cdf == pytest.approx(target, abs=1.0e-9), seed
+        assert any(abs(low - cl) < 1e-9 and abs(up - cu) < 1e-9 for cl, cu in configs), seed
+    for cl, cu in configs:
+        assert any(abs(low - cl) < 1e-9 and abs(up - cu) < 1e-9 for low, up in mapped), (cl, cu)
+
+
+_BASELINE_DEFINITIONS = [Definition.baseline_fraction(0.5), Definition.baseline_multiple(2.0)]
+
+
+@pytest.mark.parametrize("definition", _BASELINE_DEFINITIONS, ids=lambda d: d.kind)
+def test_theta_step_seeds_with_both_asymptotes_estimated_round_trip_to_the_pooled_splits(
+    definition: Definition,
+) -> None:
+    """With both asymptotes estimated the seed's extra coordinate is the logit of the upper
+    asymptote (``baseline_fraction``) or of the lower one (``baseline_multiple``). Each seed
+    round-trips through the ``z*`` chart to the plateaus of a pooled split, and its curve meets
+    the target at ``theta``."""
+    design, _ = _step_case()
+    chart = _step_first_chart(design, definition, _STEP_THETA)
+
+    assert len(iv._theta_step_seeds(chart)) >= 2
+    _assert_seeds_are_the_pooled_splits(chart)
+
+
+@pytest.mark.parametrize("definition", _BASELINE_DEFINITIONS, ids=lambda d: d.kind)
+@pytest.mark.parametrize("fixed", [{"upper": 0.8}, {"lower": 0.1}], ids=["upper", "lower"])
+def test_theta_step_seeds_with_one_asymptote_estimated_round_trip_to_the_pooled_splits(
+    definition: Definition, fixed: dict[str, float]
+) -> None:
+    design, _ = _step_case()
+    chart = _step_first_chart(replace(design, **fixed), definition, _STEP_THETA)
+    seeds = iv._theta_step_seeds(chart)
+
+    assert seeds
+    assert all(extra == () for _, extra in seeds)
+    _assert_seeds_are_the_pooled_splits(chart)
+
+
+_LINEAR_DESIGN = _Design(
+    "linear",
+    "logit",
+    _E,
+    _E,
+    (0.0, 10.0, 20.0, 30.0, 40.0),
+    (56, 50, 30, 14, 5),
+    (60,) * 5,
+)
+
+
+@pytest.mark.parametrize(
+    "definition", [Definition.absolute(0.5), *_BASELINE_DEFINITIONS], ids=lambda d: d.kind
+)
+def test_theta_step_seeds_on_a_linear_axis_pool_the_zero_severity_cell_on_the_left(
+    definition: Definition,
+) -> None:
+    """On a linear axis the zero-severity cell is an ordinary cell at 0: at ``theta = 25`` it is
+    left of ``theta`` and pooled at the upper plateau."""
+    chart = _step_first_chart(_LINEAR_DESIGN, definition, 25.0)
+
+    assert iv._theta_step_seeds(chart)
+    _assert_seeds_are_the_pooled_splits(chart)
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [Definition.absolute(0.5), Definition.baseline_fraction(0.9)],
+    ids=lambda d: d.kind,
+)
+def test_theta_step_seeds_below_a_linear_zero_severity_cell_pool_it_on_the_right(
+    definition: Definition,
+) -> None:
+    """At ``theta = -5`` every cell, the one at 0 included, is right of ``theta``: with the upper
+    asymptote fixed at 0.95 the lower plateau is the pool of all five cells (128 / 300) or of the
+    four others with the nearest cell left out (71 / 240)."""
+    chart = _step_first_chart(
+        replace(_LINEAR_DESIGN, upper=0.95, successes=(57, 40, 20, 8, 3)), definition, -5.0
+    )
+    seeds = iv._theta_step_seeds(chart)
+
+    assert len(seeds) == 2
+    _assert_seeds_are_the_pooled_splits(chart)
+    lowers = sorted(_seed_asymptotes(chart, seed)[0] for seed in seeds)
+    assert lowers == pytest.approx([71.0 / 240.0, 128.0 / 300.0], abs=1.0e-9)
+
+
+def _never_lowered_cases() -> list[tuple[str, Fit, Definition, _Design]]:
+    cases: list[tuple[str, Fit, Definition, _Design]] = []
+    for name in ("step", "wall-a"):
+        case = _UNDER_COVERED[name]
+        fit = _mirror_fit(_increasing_fit(case.design))
+        cases.append((name, fit, Definition.absolute(1.0 - case.definition.value), case.design))
+    for name in ("d18", "d147"):
+        design = _DESIGNS[name]
+        cases.append((name, _decreasing_fit(design), Definition.baseline_fraction(0.6), design))
+    return cases
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("case", _never_lowered_cases(), ids=lambda c: c[0])
+def test_theta_step_seeds_never_lower_the_estimated_profile_log_likelihood(
+    case: tuple[str, Fit, Definition, _Design], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seeds are extra starts, so ``ell_p`` with them is at least ``ell_p`` without them (the
+    seed helper patched to return nothing), at each tested level and at relative ``1e-6`` either
+    side of it, and wherever the run without seeds is finite the run with them is too."""
+    _, fit, definition, design = case
+    levels = [x for x in design.severity if x > 0.0]
+    thetas = [_theta_of(design, x * f) for x in levels for f in (1.0 - 1.0e-6, 1.0, 1.0 + 1.0e-6)]
+
+    with_seeds = [iv._estimated_profile_llf(t, fit=fit, definition=definition) for t in thetas]
+    monkeypatch.setattr(iv, "_theta_step_seeds", lambda chart: [])
+    without = [iv._estimated_profile_llf(t, fit=fit, definition=definition) for t in thetas]
+
+    for t, a, b in zip(thetas, with_seeds, without, strict=True):
+        if b is None:
+            continue
+        assert a is not None, t
+        assert a >= b - 1.0e-9 * (1.0 + abs(b)), (t, a, b)
+
+
+def test_wall_run_is_polished_when_a_seed_run_has_the_higher_bfgs_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The best scanned run, the best of the scanned and wall runs, and the best run overall are
+    each Newton-polished. A seed run whose BFGS value exceeds the wall run's by less than the
+    wall run's polish gains takes the best-overall slot, so ``ell_p`` reaches the polished wall
+    value only if the wall run is polished as well. The alternatives and the polish are replaced
+    by stand-ins (the wall witness is switched off) so the three candidates are exact."""
+    design = _DESIGNS["d18"]
+    fit = _decreasing_fit(design)
+    definition = Definition.baseline_fraction(0.6)
+    theta = _theta_of(design, [x for x in design.severity if x > 0.0][0])
+
+    monkeypatch.setattr(iv, "_wall_witness_llf", lambda *args, **kwargs: None)
+    monkeypatch.setattr(iv, "_alternative_fits", lambda *args, **kwargs: [])
+    pilot = iv._estimated_profile_llf(theta, fit=fit, definition=definition)
+    assert pilot is not None
+
+    wall_llf = pilot + 5.0
+    seed_llf = wall_llf + 0.5
+    gain = 3.0
+    scanned_model, wall_model, seed_model = object(), object(), object()
+    params = np.zeros(1)
+    runs = [
+        (pilot + 1.0, scanned_model, params, "scanned"),
+        (wall_llf, wall_model, params, "wall"),
+        (seed_llf, seed_model, params, "seed"),
+    ]
+    own_llf = {id(scanned_model): pilot + 1.0, id(seed_model): seed_llf}
+    real_polish = iv._newton_polished_llf
+
+    def polish(model: Any, start: NDArray[np.float64]) -> float | None:
+        if model is wall_model:
+            return wall_llf + gain
+        if id(model) in own_llf:
+            return own_llf[id(model)]
+        return real_polish(model, start)
+
+    monkeypatch.setattr(iv, "_alternative_fits", lambda *args, **kwargs: runs)
+    monkeypatch.setattr(iv, "_newton_polished_llf", polish)
+
+    ell_p = iv._estimated_profile_llf(theta, fit=fit, definition=definition)
+
+    assert ell_p is not None
+    assert ell_p >= wall_llf + gain
+    assert ell_p == pytest.approx(wall_llf + gain)
