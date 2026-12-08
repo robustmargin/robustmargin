@@ -195,6 +195,14 @@ _UNREACHABLE_LOGLIKELIHOOD = -1.0e12
 # ``_FIT_SHARE_EDGE`` of both ends. The scan is reduced to its profile in ``log(s)`` (the best
 # value over the other coordinates at each ``log(s)``), and the optimiser starts from the scan
 # points that attain the ``_MAX_ALTERNATIVE_STARTS`` highest local maxima of that profile.
+# Where ``z*`` varies with the asymptotes a second, separate scan covers the step configurations
+# at ``theta``: the cells on the upper side of ``theta`` pooled at the upper asymptote, those on
+# the lower side at the lower one, with the cell nearest ``theta`` on either side optionally left
+# out. The constrained maximum for a ``theta`` between two tested levels can be a near-step
+# transition in a basin narrower than the grid of shares, and it lies near those pooled rates. That
+# scan runs over ``log(s)`` at each such configuration, on the same grid, and its starts are added
+# after the scanned ones without entering their ranking, so the starts of the ordinary scan are
+# the same with or without it.
 _SCAN_Z_STAR_STEP = 0.2
 _SCAN_Z_STAR_RANGE = 8.0
 _SCAN_Z_STAR_FAR = (10.0, 20.0, 40.0)
@@ -1316,6 +1324,98 @@ def _tested_span(fit: Fit) -> float:
     return span if span > 0.0 else 1.0
 
 
+def _theta_step_seeds(
+    first_chart: _MuSubstitutedLogLikelihood,
+) -> list[tuple[float, tuple[float, ...]]]:
+    """Seeds ``(z*, extra)`` of the ``z*`` chart at the step configurations of the cells at
+    ``theta``, in the chart's own (decreasing) frame. Never raises; ``[]`` where the ``z*`` chart
+    does not apply or no configuration is feasible.
+
+    A curve through the target at ``theta`` that is a step between two tested levels has its
+    plateaus at the pooled rates of the cells on either side. Cells with axis below ``theta``
+    (a log-axis zero control always) are pooled at the upper asymptote and cells above it at the
+    lower asymptote; a cell exactly at ``theta`` is in neither pool. Three configurations are
+    formed: every such cell pooled, the nearest cell above ``theta`` left out of the pools, and
+    the nearest cell below ``theta`` left out. A fixed asymptote keeps its value; only an
+    estimated one is pooled. A configuration is kept only if ``0 <= l < T < u <= 1`` with ``T``
+    the target at ``(u, l)``, and its ``z*`` is the inverse CDF of ``(u - T) / (u - l)``.
+
+    ``extra`` is the free coordinate of the ``z*`` chart at that ``z*``: the logit of the share
+    ``t / t_max`` (``absolute``), of the upper asymptote (``baseline_fraction``) or of the lower
+    asymptote (``baseline_multiple``, mirrored frame), clipped as :func:`_share_logits` clips a
+    share; empty where only one asymptote is estimated. Duplicates are removed.
+    """
+    estimate_lower = first_chart.estimate_lower
+    estimate_upper = first_chart.estimate_upper
+    definition = first_chart.definition
+    if not _zstar_chart_applies(
+        definition,
+        estimate_lower=estimate_lower,
+        estimate_upper=estimate_upper,
+        lower_value=first_chart.lower_value,
+        upper_value=first_chart.upper_value,
+    ):
+        return []
+    severity = first_chart.severity
+    axis = np.full(severity.shape, -np.inf, dtype=np.float64)
+    if first_chart.scale == "log":
+        positive = severity > 0.0
+        axis[positive] = np.log(severity[positive])
+    else:
+        axis = severity.astype(np.float64)
+    theta = first_chart.theta
+    left = np.flatnonzero(axis < theta)
+    right = np.flatnonzero(axis > theta)
+    omit_options: list[frozenset[int]] = [frozenset()]
+    if right.size:
+        omit_options.append(frozenset({int(right[np.argmin(axis[right])])}))
+    if left.size:
+        omit_options.append(frozenset({int(left[np.argmax(axis[left])])}))
+
+    def pooled(indices: NDArray[np.intp], omit: frozenset[int]) -> float | None:
+        kept = [int(i) for i in indices if int(i) not in omit]
+        if not kept:
+            return None
+        trials = float(first_chart.trials[kept].sum())
+        if trials <= 0.0:
+            return None
+        return float(first_chart.successes[kept].sum() / trials)
+
+    seeds: dict[tuple[float, tuple[float, ...]], None] = {}
+    for omit in omit_options:
+        upper = pooled(left, omit) if estimate_upper else first_chart.upper_value
+        lower = pooled(right, omit) if estimate_lower else first_chart.lower_value
+        if upper is None or lower is None:
+            continue
+        target = _target_for(definition, upper=upper, lower=lower)
+        if not (0.0 <= lower < target < upper <= 1.0):
+            continue
+        q = (upper - target) / (upper - lower)
+        if not 0.0 < q < 1.0:
+            continue
+        z_star = _link_inverse_cdf(q, first_chart.link)
+        if not math.isfinite(z_star):
+            continue
+        extra: tuple[float, ...] = ()
+        if estimate_lower and estimate_upper:
+            if definition.kind == "absolute":
+                f, s = _cdf_and_survival(z_star, first_chart.link)
+                a = definition.value
+                t_max = min(_ratio_or_inf(1.0 - a, f), _ratio_or_inf(a, s))
+                if not 0.0 < t_max < math.inf:
+                    continue
+                share = (upper - lower) / t_max
+            elif definition.kind == "baseline_fraction":
+                share = upper
+            else:
+                share = lower
+            if not math.isfinite(share):
+                continue
+            extra = (_share_logits(share)[0],)
+        seeds[(z_star, extra)] = None
+    return list(seeds)
+
+
 def _scan_extra_values(
     fit: Fit, chart: _ZStarLogLikelihood, z_star: float, link: str
 ) -> list[tuple[float, ...]]:
@@ -1592,7 +1692,7 @@ def _alternative_starts(
     first_chart: _MuSubstitutedLogLikelihood,
     first_start: NDArray[np.float64],
     wall: _WallCurve | None = None,
-) -> tuple[list[_Start], _Start | None]:
+) -> tuple[list[_Start], list[_Start], _Start | None]:
     """The starts for the optimiser's alternative runs, chosen by deterministic scans of
     log-likelihood values (no optimiser). Each scan is over ``log s`` (steps of
     :data:`_SCAN_LOG_S_STEP`, from eight orders of magnitude below the tested range's span to
@@ -1609,10 +1709,17 @@ def _alternative_starts(
     asymptotes, the first chart is scanned over ``log s`` crossed with every estimated asymptote
     coordinate at the logits of :data:`_SCAN_ASYMPTOTE_SHARES`.
 
-    Returns ``(starts, wall_start)``. With ``wall`` given, ``wall_start`` is the one further start,
-    kept apart from the scanned ``starts``, that reproduces the wall refit's curve at this
-    ``theta`` in the ``z*`` chart (:func:`_wall_start`); the scan over ``z*`` cannot reach it where
-    the constrained maximum lies far beyond the tested range. It is ``None`` without a wall refit.
+    The step configurations of the cells at ``theta`` (:func:`_theta_step_seeds`) whose ``z*`` is
+    inside the feasible interval are scanned separately: ``log s`` at each configuration's own
+    ``z*`` and free coordinate, reduced to its profile in ``log s``, with the starts at the highest
+    local maxima of that profile. They are the ``seed_starts``, kept apart from the scanned
+    ``starts`` and after them, so the ``starts`` do not depend on the seeds.
+
+    Returns ``(starts, seed_starts, wall_start)``. With ``wall`` given, ``wall_start`` is the one
+    further start, kept apart from the scanned ``starts``, that reproduces the wall refit's curve
+    at this ``theta`` in the ``z*`` chart (:func:`_wall_start`); the scan over ``z*`` cannot reach
+    it where the constrained maximum lies far beyond the tested range. It is ``None`` without a
+    wall refit.
     """
     theta = first_chart.theta
     log_s = _scan_log_s_grid(_tested_span(fit))
@@ -1636,7 +1743,7 @@ def _alternative_starts(
         lower_value=first_chart.lower_value,
         upper_value=first_chart.upper_value,
     ):
-        return _asymptote_scan_starts(first_chart, z_chart, log_s), None
+        return _asymptote_scan_starts(first_chart, z_chart, log_s), [], None
 
     interval = _zstar_feasible_interval(
         first_chart.definition,
@@ -1647,7 +1754,7 @@ def _alternative_starts(
         upper_value=first_chart.upper_value,
     )
     if interval is None:
-        return [], None
+        return [], [], None
     starts: list[_Start] = []
     lo, hi = interval
     steps = round(_SCAN_Z_STAR_RANGE / _SCAN_Z_STAR_STEP)
@@ -1689,6 +1796,39 @@ def _alternative_starts(
             (z_chart, np.array([log_s[i], combos[best_combo[i]][0], *combos[best_combo[i]][1]]))
             for i in picks
         ]
+    seed_combos: list[tuple[float, tuple[float, ...], float, float]] = []
+    for z_star, extra in _theta_step_seeds(first_chart):
+        if not lo < z_star < hi:
+            continue
+        asymptotes = _zstar_chart_asymptotes(
+            z_star,
+            np.array(extra, dtype=np.float64),
+            definition=first_chart.definition,
+            link=first_chart.link,
+            estimate_lower=first_chart.estimate_lower,
+            estimate_upper=first_chart.estimate_upper,
+            lower_value=first_chart.lower_value,
+            upper_value=first_chart.upper_value,
+        )
+        if asymptotes is not None:
+            seed_combos.append((z_star, extra, asymptotes[0], asymptotes[1]))
+    seed_starts: list[_Start] = []
+    if seed_combos:
+        seed_picks, seed_best = _scan_picks(
+            z_chart,
+            theta,
+            log_s,
+            [c[0] for c in seed_combos],
+            [c[2] for c in seed_combos],
+            [c[3] for c in seed_combos],
+        )
+        seed_starts = [
+            (
+                z_chart,
+                np.array([log_s[i], seed_combos[seed_best[i]][0], *seed_combos[seed_best[i]][1]]),
+            )
+            for i in seed_picks
+        ]
     wall_start = _wall_start(wall, z_chart, interval) if wall is not None else None
 
     for face in _face_charts(first_chart, interval):
@@ -1707,7 +1847,7 @@ def _alternative_starts(
             [float(expit(e[0])) if face.free_upper else face.upper_value for e in extras],
         )
         starts += [(face, np.array([log_s[i], *extras[face_best[i]]])) for i in face_picks]
-    return starts, wall_start
+    return starts, seed_starts, wall_start
 
 
 def _asymptote_scan_starts(
@@ -1799,18 +1939,20 @@ def _alternative_fits(
     first_start: NDArray[np.float64],
     on_failed_alternative: Callable[[], None] | None = None,
     wall: _WallCurve | None = None,
-) -> list[tuple[float, GenericLikelihoodModel, NDArray[np.float64], bool]]:
-    """BFGS from each of :func:`_alternative_starts` (the scanned starts, then the wall start),
-    in the ``z*`` chart, the box-face chart or the first chart as each start says. Returns
-    ``(llf, model, params, is_wall)`` of every start that completed, in that order, ``is_wall``
-    marking the wall start. ``on_failed_alternative`` is called once for each start whose run
-    raises or finishes with a non-finite log-likelihood."""
-    scanned, wall_start = _alternative_starts(fit, first_chart, first_start, wall)
-    runs = [(chart, alt_start, False) for chart, alt_start in scanned]
+) -> list[tuple[float, GenericLikelihoodModel, NDArray[np.float64], str]]:
+    """BFGS from each of :func:`_alternative_starts` (the scanned starts, then the step-seed
+    starts, then the wall start), in the ``z*`` chart, the box-face chart or the first chart as
+    each start says. Returns ``(llf, model, params, kind)`` of every start that completed, in
+    that order, ``kind`` being ``"scanned"``, ``"seed"`` (a step-seed start) or ``"wall"``; the
+    seed and wall starts are kept apart from the scanned ones. ``on_failed_alternative`` is called
+    once for each start whose run raises or finishes with a non-finite log-likelihood."""
+    scanned, seed_starts, wall_start = _alternative_starts(fit, first_chart, first_start, wall)
+    runs = [(chart, alt_start, "scanned") for chart, alt_start in scanned]
+    runs += [(chart, alt_start, "seed") for chart, alt_start in seed_starts]
     if wall_start is not None:
-        runs.append((wall_start[0], wall_start[1], True))
-    completed: list[tuple[float, GenericLikelihoodModel, NDArray[np.float64], bool]] = []
-    for chart, alt_start, is_wall in runs:
+        runs.append((wall_start[0], wall_start[1], "wall"))
+    completed: list[tuple[float, GenericLikelihoodModel, NDArray[np.float64], str]] = []
+    for chart, alt_start, kind in runs:
         model = GenericLikelihoodModel(
             first_chart.successes,
             np.ones((first_chart.severity.size, alt_start.size)),
@@ -1827,7 +1969,7 @@ def _alternative_fits(
             if on_failed_alternative is not None:
                 on_failed_alternative()
             continue
-        completed.append((alt_llf, model, np.asarray(result.params, dtype=np.float64), is_wall))
+        completed.append((alt_llf, model, np.asarray(result.params, dtype=np.float64), kind))
     return completed
 
 
@@ -1846,12 +1988,13 @@ def _estimated_profile_llf(
     fixed at ``(1, 0)``, where the problem is concave along the constraint -- alternative starts
     chosen by scans of log-likelihood values, run in the ``z*`` chart where it applies (and, at a
     finite end of its feasible interval, on that box face) and otherwise in the first chart. The
-    best of the scanned alternatives and, where it is a different run, the best alternative overall
-    (the wall start can be that) are each Newton-polished if they beat the first run by more than
-    the Newton tolerance. ``ell_p`` is the largest of the first run's value, the BFGS and polished
-    values of those, and the wall witness below, so it is never below the value obtained without
-    them. An alternative that raises is skipped and reported through ``on_failed_alternative``,
-    once per start; the first run's own failure returns ``None``.
+    best of the scanned alternatives, the best of the scanned alternatives and the wall start, and
+    the best alternative overall (a step-seed start or the wall start can be that) are each
+    Newton-polished, a run once, if they beat the first run by more than the Newton tolerance.
+    ``ell_p`` is the largest of the first run's value, the BFGS and polished values of those, and
+    the wall witness below, so it is never below the value obtained without them. An alternative
+    that raises is skipped and reported through ``on_failed_alternative``, once per start; the
+    first run's own failure returns ``None``.
 
     For every definition except ``relative`` with an estimated lower asymptote there is a
     wall refit (:class:`_WallCurve`): the refit with the lower asymptote fixed at the target level.
@@ -1916,15 +2059,19 @@ def _estimated_profile_llf(
         wall_curve = wall if wall is not None else _WallCurve(fit, definition)
         completed = _alternative_fits(fit, loglike_fn, start, on_failed_alternative, wall_curve)
         best_scanned: tuple[float, GenericLikelihoodModel, NDArray[np.float64]] | None = None
+        best_main: tuple[float, GenericLikelihoodModel, NDArray[np.float64]] | None = None
         best_overall: tuple[float, GenericLikelihoodModel, NDArray[np.float64]] | None = None
-        for alt_llf, alt_model, alt_params, is_wall in completed:
-            if not is_wall and (best_scanned is None or alt_llf > best_scanned[0]):
-                best_scanned = (alt_llf, alt_model, alt_params)
+        for alt_llf, alt_model, alt_params, kind in completed:
+            run = (alt_llf, alt_model, alt_params)
+            if kind == "scanned" and (best_scanned is None or alt_llf > best_scanned[0]):
+                best_scanned = run
+            if kind != "seed" and (best_main is None or alt_llf > best_main[0]):
+                best_main = run
             if best_overall is None or alt_llf > best_overall[0]:
-                best_overall = (alt_llf, alt_model, alt_params)
+                best_overall = run
         best = pilot_best
         polished_models: set[int] = set()
-        for chosen in (best_scanned, best_overall):
+        for chosen in (best_scanned, best_main, best_overall):
             if (
                 chosen is None
                 or id(chosen[1]) in polished_models
