@@ -55,6 +55,9 @@ _ICC = 0.3
 _PERFORMANCE = 0.5
 _TRIALS = 16
 
+# Tests here share cached simulations; one xdist worker runs them all so each is computed once.
+pytestmark = pytest.mark.xdist_group("test_cluster_coverage")
+
 
 def _true_threshold() -> float:
     sigma2 = _ICC / (1.0 - _ICC)

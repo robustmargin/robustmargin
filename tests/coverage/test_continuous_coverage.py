@@ -56,6 +56,9 @@ _REPLICATES = 500
 _LEVEL = 0.95
 
 _AXIS = Axis(name="severity", unit="unit", scale="log")
+
+# Tests here share cached simulations; one xdist worker runs them all so each is computed once.
+pytestmark = pytest.mark.xdist_group("test_continuous_coverage")
 _MU, _S, _U, _L, _SIGMA = math.log(0.8), 0.5, 10.0, 1.0, 0.5
 
 _ABSOLUTE_TARGET = 7.0

@@ -110,8 +110,9 @@ jobs:
     # differ by up to about 1.9x on identical code, which is more than the limit allows. The
     # tests therefore run in parallel across the runner's cores (pytest-xdist, `-n auto`). Each
     # test seeds its own generator, so its numbers do not depend on which worker runs it or in
-    # what order. Work stealing rebalances the long tests between workers. The limit is set for
-    # a slow runner, not the typical time.
+    # what order. A file whose tests share a cached simulation carries an `xdist_group` mark,
+    # and `--dist loadgroup` keeps each group on one worker so the simulation runs once. The
+    # limit is set for a slow runner, not the typical time.
     timeout-minutes: 120
     env:
       # One BLAS/OpenMP thread per worker, so the workers do not oversubscribe the cores.
@@ -131,7 +132,7 @@ jobs:
       # point of this job is the coverage table these tests print, and pytest captures stdout
       # for passing tests. `-rP` prints each passing test's captured output in the summary at
       # the end of the run (`-s` cannot reach the output of xdist workers).
-      - run: pytest -m slow --no-cov -n auto --dist worksteal -rP -k "${{ matrix.select }}"
+      - run: pytest -m slow --no-cov -n auto --dist loadgroup -rP -k "${{ matrix.select }}"
 
   package:
     name: packaging shape

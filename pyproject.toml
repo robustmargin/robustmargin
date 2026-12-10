@@ -122,6 +122,7 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 markers = [
     "slow: coverage simulations and other long-running checks",
+    "xdist_group(name): run these tests on one pytest-xdist worker (shared cached simulations)",
 ]
 addopts = [
     "-v",
@@ -129,8 +130,8 @@ addopts = [
     # The coverage simulations are 2,000 replicates per design and are marked
     # `slow`. They are excluded here so the default run -- and every leg of CI's four-way
     # matrix, which invokes a bare `pytest` -- stays fast, and so the 90% gate below measures
-    # the fast suite. Run them with `pytest -m slow --no-cov -n auto -rP`; a later `-m`
-    # overrides this one.
+    # the fast suite. Run them with `pytest -m slow --no-cov -n auto --dist loadgroup -rP`;
+    # a later `-m` overrides this one.
     "-m", "not slow",
     "--cov=robustmargin",
     "--cov-branch",
