@@ -61,6 +61,7 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "pytest-xdist>=3.6",
     "hypothesis>=6.100",
     "ruff>=0.5",
     "mypy>=1.10",
@@ -128,7 +129,8 @@ addopts = [
     # The coverage simulations are 2,000 replicates per design and are marked
     # `slow`. They are excluded here so the default run -- and every leg of CI's four-way
     # matrix, which invokes a bare `pytest` -- stays fast, and so the 90% gate below measures
-    # the fast suite. Run them with `pytest -m slow --no-cov`; a later `-m` overrides this one.
+    # the fast suite. Run them with `pytest -m slow --no-cov -n auto -rP`; a later `-m`
+    # overrides this one.
     "-m", "not slow",
     "--cov=robustmargin",
     "--cov-branch",
