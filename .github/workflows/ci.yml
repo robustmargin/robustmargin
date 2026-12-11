@@ -106,9 +106,19 @@ jobs:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     # Each fit_dose_response call also refits the other two links for Diagnostics, which is
     # most of this job's run time. A flag that skips the link comparison would shorten it.
-    # On identical code a shard has taken from 39 to 75 minutes, depending on the runner, so
-    # the limit leaves room for a slow runner rather than sitting at the typical time.
+    # Run one test at a time, a shard takes 60 to 90 minutes on a typical runner, and runners
+    # differ by up to about 1.9x on identical code, which is more than the limit allows. The
+    # tests therefore run in parallel across the runner's cores (pytest-xdist, `-n auto`). Each
+    # test seeds its own generator, so its numbers do not depend on which worker runs it or in
+    # what order. A file whose tests share a cached simulation carries an `xdist_group` mark,
+    # and `--dist loadgroup` keeps each group on one worker so the simulation runs once. The
+    # limit is set for a slow runner, not the typical time.
     timeout-minutes: 120
+    env:
+      # One BLAS/OpenMP thread per worker, so the workers do not oversubscribe the cores.
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -116,13 +126,18 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: python -m pip install --upgrade pip
-      - run: pip install -e ".[dev]"
+      # pytest is held below 9.2 here because pytest-xdist 3.8.0's `--dist loadgroup` does not
+      # group under pytest 9.2: it tags each grouped test by rewriting `item._nodeid`, which
+      # pytest 9.2 no longer reads, so the grouped tests spread across workers and every worker
+      # recomputes the shared simulation. Lift the bound once a pytest-xdist release groups
+      # under pytest 9.2 (a grouped test's id ends in `@<group>` in this job's log).
+      - run: pip install -e ".[dev]" "pytest<9.2"
       # A later -m overrides pyproject.toml's. --no-cov because the 90% gate is the fast
-      # suite's measurement and this run would distort it. `-s` is load-bearing: the whole
+      # suite's measurement and this run would distort it. `-rP` is load-bearing: the whole
       # point of this job is the coverage table these tests print, and pytest captures stdout
-      # for passing tests, so without it the job burns half an hour and logs nothing but
-      # PASSED.
-      - run: pytest -m slow --no-cov -s -k "${{ matrix.select }}"
+      # for passing tests. `-rP` prints each passing test's captured output in the summary at
+      # the end of the run (`-s` cannot reach the output of xdist workers).
+      - run: pytest -m slow --no-cov -n auto --dist loadgroup -rP -k "${{ matrix.select }}"
 
   package:
     name: packaging shape

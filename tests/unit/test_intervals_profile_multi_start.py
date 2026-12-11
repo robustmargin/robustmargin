@@ -65,6 +65,9 @@ _LEVEL = 0.95
 _CHI2 = float(chi2.ppf(_LEVEL, 1))
 _LINKS = ("probit", "logit", "cloglog")
 
+# Tests here share cached simulations; one xdist worker runs them all so each is computed once.
+pytestmark = pytest.mark.xdist_group("test_intervals_profile_multi_start")
+
 
 # ------------------------------------------------------------------------------------------
 # Independent link functions (written here; not the package's).

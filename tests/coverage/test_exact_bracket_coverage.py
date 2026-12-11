@@ -120,6 +120,9 @@ _SIDE_LIMIT = (1.0 - _C4) + _SIDE_MARGIN
 _RIGHT_POWER_FLOOR = 0.50
 _LEFT_POWER_FLOOR = 0.40
 
+# Tests here share cached simulations; one xdist worker runs them all so each is computed once.
+pytestmark = pytest.mark.xdist_group("test_exact_bracket_coverage")
+
 
 # What the all-kinds limit means for a design, which decides how a failure is worded.
 _PROVED = "proved"  # the limit is the proved bound plus a margin

@@ -72,6 +72,9 @@ _SEED_ISOTONIC = 20261122
 
 _LEVEL = 0.95
 _AXIS = Axis(name="severity", unit="unit", scale="log")
+
+# Tests here share cached simulations; one xdist worker runs them all so each is computed once.
+pytestmark = pytest.mark.xdist_group("test_bootstrap_coverage")
 _RICH_SEVERITY = np.concatenate([[0.0], np.logspace(-1.0, 1.0, 10)])
 
 # ---------------------------------------------------------------------------------------------
