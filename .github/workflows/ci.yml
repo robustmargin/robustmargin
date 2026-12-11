@@ -126,12 +126,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: python -m pip install --upgrade pip
-      # pytest is held below 9.2 here because pytest-xdist 3.8.0's `--dist loadgroup` does not
-      # group under pytest 9.2: it tags each grouped test by rewriting `item._nodeid`, which
-      # pytest 9.2 no longer reads, so the grouped tests spread across workers and every worker
-      # recomputes the shared simulation. Lift the bound once a pytest-xdist release groups
-      # under pytest 9.2 (a grouped test's id ends in `@<group>` in this job's log).
-      - run: pip install -e ".[dev]" "pytest<9.2"
+      - run: pip install -e ".[dev]"
       # A later -m overrides pyproject.toml's. --no-cov because the 90% gate is the fast
       # suite's measurement and this run would distort it. `-rP` is load-bearing: the whole
       # point of this job is the coverage table these tests print, and pytest captures stdout
