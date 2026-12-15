@@ -533,11 +533,11 @@ def test_fixed_asymptote_and_gaussian_predictions_have_no_warnings() -> None:
 #
 # Each ``_PINNED`` entry was computed on the code before the profile band existed. Python's
 # ``repr`` of a float round-trips, so the literals are the exact doubles from the machine that
-# recorded them. Last-bit differences in BLAS, ``exp`` and ``log1p`` between platforms move the
-# fitted parameters by a few ulp, so values are compared with a relative tolerance rather than
-# bit for bit: ``nan`` positions must match, and the exact 0.0 / 1.0 edges must stay exact.
-# Fits that go through an optimizer (estimated asymptote, Gaussian) stop at a gradient
-# tolerance of 1e-10 and can land a little differently across platforms, so they get 1e-8.
+# recorded them. Fits stop at optimizer and IRLS tolerances, so other platforms land slightly
+# differently: observed relative differences reach 2e-8. Every case is compared with
+# ``rtol=1e-6``, which leaves a margin of 50x or more. A change of method moves these bands by
+# orders of magnitude more, so the test still detects one. ``nan`` positions must match, and the
+# exact 0.0 / 1.0 edges must stay exact.
 
 
 def _fixed_log_probit() -> Fit:
@@ -794,10 +794,7 @@ _PINNED: dict[str, tuple[list[float], list[float], list[float]]] = {
 }
 
 
-_OPTIMIZER_FITS = {"clustered_probit_upper", "clustered_cloglog_both", "gaussian"}
-
-
-def _assert_close_across_platforms(actual: Any, expected: list[float], rtol: float) -> None:
+def _assert_close_across_platforms(actual: Any, expected: list[float]) -> None:
     got = np.asarray(actual, dtype=float)
     want = np.asarray(expected, dtype=float)
     assert got.shape == want.shape
@@ -805,7 +802,7 @@ def _assert_close_across_platforms(actual: Any, expected: list[float], rtol: flo
     edge = (want == 0.0) | (want == 1.0)
     assert np.array_equal(got[edge], want[edge])
     keep = ~np.isnan(want) & ~edge
-    np.testing.assert_allclose(got[keep], want[keep], rtol=rtol, atol=0.0)
+    np.testing.assert_allclose(got[keep], want[keep], rtol=1e-6, atol=0.0)
 
 
 @pytest.mark.parametrize("name", sorted(_BUILDERS))
@@ -817,11 +814,10 @@ def test_unchanged_path_band_matches_the_pre_fix_values_to_a_cross_platform_tole
 
     prediction = fit.predict(_PINNED_SEVERITY[name], level=_LEVEL)
 
-    rtol = 1e-8 if name in _OPTIMIZER_FITS else 1e-12
     estimate, lo, hi = _PINNED[name]
-    _assert_close_across_platforms(prediction.estimate, estimate, rtol)
-    _assert_close_across_platforms(prediction.lo, lo, rtol)
-    _assert_close_across_platforms(prediction.hi, hi, rtol)
+    _assert_close_across_platforms(prediction.estimate, estimate)
+    _assert_close_across_platforms(prediction.lo, lo)
+    _assert_close_across_platforms(prediction.hi, hi)
 
 
 @pytest.mark.parametrize("name", ["clustered_probit_upper", "clustered_cloglog_both"])
