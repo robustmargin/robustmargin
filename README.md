@@ -23,9 +23,10 @@ robustness and safety carry weight:
 - **Autonomous and safety-critical systems**: margins reported with honest uncertainty, and
   censored bounds instead of invented numbers when the data cannot support an estimate.
 
-> **Status: latest release `0.4.0`.** Dose-response fits for pass/fail outcomes that fall or rise
+> **Status: latest release `0.5.0`.** Dose-response fits for pass/fail outcomes that fall or rise
 > with severity and for real-valued scores (Gaussian least squares), model-free isotonic fits,
-> thresholds with profile-likelihood, delta or bootstrap confidence intervals, censoring, ratios
+> thresholds with profile-likelihood, delta or bootstrap confidence intervals, fitted-curve
+> predictions with profile-likelihood bands, censoring, ratios
 > of two thresholds with Fieller or log-delta intervals, clustered and paired inference for
 > outcomes that share scenarios, simulation-based design planning, fit diagnostics, and the grid
 > break-point rule. While the version is below 1.0, a minor release may change the public API.
