@@ -7,7 +7,53 @@ minor release may change the public API, and every such change carries a migrati
 
 ## [Unreleased]
 
+### Added
+- **`Prediction.warnings`**, a tuple of strings and the last field of `Prediction`, default `()`.
+  It carries the notes of a profile band: alternative starts of the inner fit that raised and were
+  skipped, a failed refit of the approaching-asymptote curve, and, for each side, the severities
+  where the bound is reported at a search floor rather than at a computed root (so the width up to
+  the floor is not read as uncertainty), deduplicated. Each starts with `Fit.predict:`. It is `()`
+  for every other band and for a profile band that ran clean.
+
 ### Changed
+- **`Fit.predict` band on an independent binomial fit with an estimated asymptote is the
+  profile-likelihood interval for the curve's value.** At a severity `x0` it is the set of `p` with
+  `2 (llf_hat - llf_p) <= chi2_1(level)`, where `llf_p` is the largest log-likelihood among the
+  curves with `P(x0) = p`: the constrained fit that profile threshold intervals use. It replaces
+  the delta method on `logit(P)`, which was `nan` where the curve rounds onto a fixed asymptote and
+  could be wrong where it did not (a cloglog band reaching 0.29 where the truth is about 1e-10).
+  The band is finite at every severity and stays inside the attainable range, up to the rounding
+  of the estimate. Where the deviance stays inside the cut-off up to an attainable edge, the bound
+  is that edge exactly (a fixed asymptote's value, or `0.0` / `1.0` for an estimated one). The
+  log-axis control `0.0` is the profile interval for the zero-severity asymptote (the lower one
+  for an increasing outcome): at each candidate value the profile log-likelihood is the largest of
+  the refit with it held there, the supremum of a step between adjacent tested levels and the
+  supremum of a flat curve, the last two with the control level held there. So the band is
+  computed, rather than the call raising, where one of those limits beats every fitted curve.
+  Where the refit's estimated other asymptote ran to 0, the data are also refit with it fixed at
+  0.
+  - The 0.4.0 promise that `predict(0)` equals `predict(1e-12)` is withdrawn for this band. As the
+    severity tends to 0 from above, the band at a positive severity tends to contain the control
+    band, but it is not continuous at 0: at any fixed positive severity the flat curve sits at
+    the pooled rate.
+  - A severity whose profile cannot be computed makes the call raise `ValueError` naming it. There
+    is no fallback to the delta band.
+  - Cost: one two-sided profile per distinct severity, roughly 1 to 35 s each on one core
+    (0.05 to 3.4 s for logit and cloglog fits that estimate the upper asymptote of a decreasing
+    curve, 2.4 to 12 s for probit, 8 to 35 s when the estimated asymptote is the one the curve
+    approaches as severity grows, 31 to 35 s for the log-axis control at severity 0.0). A grid
+    of 60 severities can take from about a minute to half an hour. `Fit.predict` on an
+    independent fit with an estimated asymptote pays for the profile band even when only
+    `estimate` is read, and can raise where a profile cannot be computed.
+  - This addresses 0.4.0's known limitation of the `Fit.predict` band for independent fits.
+  - Each bound is searched as a distance to its attainable edge, down to a floor (stated for a
+    decreasing outcome): `1e-300` from a lower edge of 0 or from a fixed upper asymptote,
+    `1e-9` of a fixed lower asymptote above 0, and four units of the last place below an
+    estimated upper asymptote's edge of 1. Where the true bound lies below a floor, the reported
+    one is the edge or the floor, whichever makes the band wider.
+  - Migration: stored bands from independent fits with an estimated asymptote will not reproduce.
+    `Fit.predict` bands of clustered, fixed-asymptote and Gaussian fits, and its `estimate`, are
+    unchanged.
 - The README opens with a PyPI badge and names the author. The package metadata adds an author
   homepage link and the keywords `robustness-margin` and `threshold-estimation`. No code or
   returned number changes.
@@ -16,6 +62,24 @@ minor release may change the public API, and every such change carries a migrati
   links PyPI. Its keywords add `AI safety`, `RL post-training` and `robustness evaluation`.
 
 ### Fixed
+- **The cloglog inverse link is computed as `log(-log1p(-q))`.** `log(-log(1 - q))` lost relative
+  precision as `q = (upper - target) / (upper - lower)` tends to 0 (`z*` off by about `3e-11` at
+  `q = 1e-6`, `8e-8` at `1e-10`, `8e-4` at `1e-14`) and raised below about `q = 1e-16`.
+  - Threshold values, and their delta and profile bounds, on cloglog fits can move under every
+    dependence: by about a unit in the last place for ordinary targets, and more as `q` tends to 0.
+    A target that close to the zero-severity asymptote no longer raises.
+  - Migration: stored cloglog thresholds may not reproduce bit for bit. `Fit.predict`'s clustered,
+    fixed-asymptote and Gaussian bands are unaffected.
+- **The profile's inner fit takes `z*` from the nearer tail.** It derived `z*` from
+  `(upper - target) / (upper - lower)` unless that was not finite, so for a survival fraction
+  `(target - lower) / (upper - lower)` between about `1e-16` and `1e-12` the subtraction from one
+  cancelled (for example, a probit fraction of `3e-16` gave `z* = 8.126` against `8.089` with
+  asymptotes 0.05 and 0.95, and `8.0766` against `8.0893` with asymptotes 1 and 0), and below that
+  the profile failed. It now uses whichever of the two fractions is smaller.
+  - This affects tail evaluations of profile intervals with an estimated asymptote, and the band
+    of `Fit.predict`.
+  - Migration: estimated-asymptote threshold profile bounds can move, and a side that previously
+    came out closed can open.
 - **Profile intervals with estimated asymptotes reach a near-step constrained maximum.** The
   constrained maximum at a candidate threshold can be a near-step transition between two tested
   levels. It sits in a basin narrower than the grid used to place the inner fit's starts, so the
@@ -32,6 +96,28 @@ minor release may change the public API, and every such change carries a migrati
   - Over a 300-design random sweep, 24 of 1800 interval sides moved outward, each by at most
     1e-7 relative, toward a tested level. No side moved inward, and no status changed.
   - This addresses the first item under 0.4.0's known limitations.
+  - Migration: stored profile intervals of this kind may not reproduce. A side that previously
+    came out closed can now open (`censoring` `NONE` to `OPEN_LOWER` or `OPEN_UPPER`), because the
+    profile at a candidate threshold can only rise.
+
+### Known limitations
+- The `Fit.predict` profile band on an independent fit with an estimated asymptote uses the
+  asymptotic `chi2_1` cut-off. On a cloglog link, at and beyond the largest tested severity, it
+  can undercover when the observed rate at that severity equals the asymptote the curve
+  approaches (for example zero successes there): the side of the band away from that asymptote
+  is too short. In a simulation (1000 replicates, 80 trials at each of five log-spaced
+  severities) coverage at nominal 0.95 was 0.919 at the largest tested severity and 0.923 at
+  three times beyond it, about 0.75 given such an observed rate and about 0.99 otherwise. Logit,
+  probit and increasing-outcome designs covered at 0.934 to 0.967. Coverage is conditional on
+  the fit being `OK`; 22% of the cloglog datasets were not. The interval is the exact
+  profile interval; the shortfall is the calibration of the cut-off. A recalibration is not part
+  of this release.
+- `Fit.predict` on a clustered count fit with an estimated asymptote keeps the delta band on
+  `logit(P)`, because a profile likelihood is not valid under within-cluster correlation. At a
+  severity far beyond the tested range, where the fitted curve equals a fixed asymptote in double
+  precision, `lo` and `hi` are `nan` or the band collapses onto the estimate, and on a cloglog link
+  the upper side can be far too wide.
+  Read a clustered band within or near the tested range.
 
 ## [0.4.0] — 2026-11-20
 

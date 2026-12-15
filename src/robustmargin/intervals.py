@@ -127,6 +127,7 @@ from robustmargin.models import (
     _GAUSSIAN_LOG_S_BELOW,
     _NEWTON_DECREMENT_TOLERANCE,
     _STATSMODELS_LINKS,
+    _STEP_PLATEAU_WARNING,
     Fit,
     _cells_to_arrays,
     _cluster_scores,
@@ -139,6 +140,7 @@ from robustmargin.models import (
     _f_survival,
     _fit_counts,
     _fit_gaussian_cells,
+    _flat_supremum_log_likelihood,
     _full_binomial_log_likelihood,
     _gaussian_problem,
     _gaussian_projected_asymptotes,
@@ -146,7 +148,9 @@ from robustmargin.models import (
     _parent_starts,
     _scan_log_s_grid,
     _share_logits,
+    _step_supremum_log_likelihood,
     _transform,
+    _wrong_sign_or_flat_warning,
     fit_dose_response,
 )
 from robustmargin.models import _top_local_maxima as _top_maxima
@@ -262,7 +266,17 @@ def _link_inverse_cdf(q: float, link: str) -> float:
         return float(norm.ppf(q))
     if link == "logit":
         return float(_logit(q))
-    return float(math.log(-math.log(1.0 - q)))  # cloglog: F(z) = 1 - exp(-exp(z))
+    return float(math.log(-math.log1p(-q)))  # cloglog: F(z) = 1 - exp(-exp(z))
+
+
+def _link_inverse_survival(r: float, link: str) -> float:
+    """``z`` with ``1 - F(z) = r`` for ``0 < r < 1``, without forming ``1 - r``, so that a ``r``
+    far below one keeps its resolution."""
+    if link == "probit":
+        return float(norm.isf(r))
+    if link == "logit":
+        return -float(_logit(r))
+    return float(math.log(-math.log(r)))  # cloglog: 1 - F(z) = exp(-exp(z))
 
 
 def _link_density(z: float, link: str) -> float:
@@ -281,6 +295,54 @@ def _z_star(link: str, *, upper: float, lower: float, target: float) -> float | 
         return None
     q = (upper - target) / (upper - lower)
     return _link_inverse_cdf(q, link)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _GapDefinition(Definition):
+    """``absolute(value)`` for a fit whose upper asymptote is fixed, carrying the distance
+    ``gap = upper - value`` as its own number. Near the fixed upper asymptote ``value`` has lost
+    the digits that ``gap`` keeps, so every quantity that is a difference of the two is formed
+    from ``gap``."""
+
+    gap: float
+
+
+def _gap_below_upper(definition: Definition) -> float | None:
+    """The carried distance of ``definition`` to the fixed upper asymptote, or ``None``."""
+    return definition.gap if isinstance(definition, _GapDefinition) else None
+
+
+def _require_fixed_upper_for_gap(definition: Definition, *, estimate_upper: bool) -> None:
+    """Raise ``RuntimeError`` if ``definition`` carries a distance to the upper asymptote while
+    that asymptote is estimated: the distance is measured from a fixed value, and against a moving
+    upper asymptote it would silently describe a different target. Reaching it is a bug."""
+    if estimate_upper and isinstance(definition, _GapDefinition):
+        raise RuntimeError(
+            "internal error: a distance to the upper asymptote was supplied for a fit whose "
+            "upper asymptote is estimated"
+        )
+
+
+def _z_star_from_nearer_tail(
+    target: float, *, upper: float, lower: float, link: str, gap: float | None = None
+) -> float | None:
+    """``z*`` for a target strictly inside ``(lower, upper)``, from whichever of
+    ``q = (upper - target) / (upper - lower)`` and ``r = (target - lower) / (upper - lower)`` is
+    smaller, so that the quantity subtracted from one is never the one that loses digits: the
+    inverse CDF of ``q``, or the inverse survival function of ``r``. ``gap``, where given, is
+    ``upper - target`` itself. ``None`` where the result is not finite, and where ``q`` or ``r``
+    falls outside ``(0, 1)``. Never raises."""
+    spread = upper - lower
+    q = (upper - target if gap is None else gap) / spread
+    r = (target - lower) / spread if gap is None else (spread - gap) / spread
+    try:
+        if r < q:
+            z_star = _link_inverse_survival(r, link)
+        else:
+            z_star = _link_inverse_cdf(q, link)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+    return z_star if math.isfinite(z_star) else None
 
 
 def _target_for(definition: Definition, *, upper: float, lower: float) -> float:
@@ -858,6 +920,9 @@ class _MuSubstitutedLogLikelihood:
     lower_value: float
     upper_value: float
 
+    def __post_init__(self) -> None:
+        _require_fixed_upper_for_gap(self.definition, estimate_upper=self.estimate_upper)
+
     def asymptotes(self, coordinates: NDArray[np.float64]) -> tuple[float, float]:
         """The ``(lower, upper)`` asymptotes at the asymptote coordinates (``params[1:]``): the
         fixed values, and for each estimated one its logit-parametrised value. May be non-finite
@@ -886,8 +951,16 @@ class _MuSubstitutedLogLikelihood:
         if not math.isfinite(lower) or not math.isfinite(upper) or not lower < upper:
             return _UNREACHABLE_LOGLIKELIHOOD
         target = _target_for(self.definition, upper=upper, lower=lower)
-        z_star = _z_star(self.link, upper=upper, lower=lower, target=target)
-        if z_star is None or not math.isfinite(z_star):
+        if not lower < target < upper:
+            return _UNREACHABLE_LOGLIKELIHOOD
+        z_star = _z_star_from_nearer_tail(
+            target,
+            upper=upper,
+            lower=lower,
+            link=self.link,
+            gap=_gap_below_upper(self.definition),
+        )
+        if z_star is None:
             return _UNREACHABLE_LOGLIKELIHOOD
         mu = self.theta - s * z_star
         if not math.isfinite(mu):
@@ -996,7 +1069,8 @@ def _zstar_chart_asymptotes(
     upper_value: float,
 ) -> tuple[float, float] | None:
     """The ``(lower, upper)`` asymptotes that put the curve through the target at ``z*``, or
-    ``None`` when none is feasible (``0 <= lower < upper <= 1`` fails). Never raises.
+    ``None`` when none is feasible (``0 <= lower < upper <= 1`` fails). Raises only
+    ``RuntimeError``, for a distance to the upper asymptote given with an estimated upper one.
 
     With ``F = F(z*)`` and ``S = 1 - F`` each computed from its own formula, the curve
     ``u - (u - l) F`` equals the target exactly when, per definition (``a`` the level, ``f`` the
@@ -1015,6 +1089,7 @@ def _zstar_chart_asymptotes(
     A derived ``u`` is clipped at 1: where ``F`` is of the order of ``1e-17`` the quotient can
     round to one ulp above it.
     """
+    _require_fixed_upper_for_gap(definition, estimate_upper=estimate_upper)
     if not math.isfinite(z_star):
         return None
     f, s = _cdf_and_survival(z_star, link)
@@ -1035,7 +1110,8 @@ def _zstar_chart_asymptotes(
         elif estimate_lower:
             if f <= 0.0:
                 return None
-            lower = (v - s * upper) / f
+            gap = _gap_below_upper(definition)
+            lower = (v - s * upper) / f if gap is None else upper - gap / f
         else:
             if s <= 0.0:
                 return None
@@ -1098,7 +1174,8 @@ def _zstar_feasible_interval(
         elif estimate_lower:
             if not 0.0 < v < upper_value:
                 return None
-            q_lo = 1.0 - v / upper_value
+            gap = _gap_below_upper(definition)
+            q_lo = 1.0 - v / upper_value if gap is None else gap / upper_value
         else:
             if not lower_value < v < 1.0:
                 return None
@@ -1390,7 +1467,8 @@ def _theta_step_seeds(
         target = _target_for(definition, upper=upper, lower=lower)
         if not (0.0 <= lower < target < upper <= 1.0):
             continue
-        q = (upper - target) / (upper - lower)
+        gap = _gap_below_upper(definition)
+        q = ((upper - target) if gap is None else gap) / (upper - lower)
         if not 0.0 < q < 1.0:
             continue
         z_star = _link_inverse_cdf(q, first_chart.link)
@@ -1871,8 +1949,16 @@ def _asymptote_scan_starts(
         if not (math.isfinite(lower) and math.isfinite(upper) and lower < upper):
             continue
         target = _target_for(first_chart.definition, upper=upper, lower=lower)
-        z_star = _z_star(first_chart.link, upper=upper, lower=lower, target=target)
-        if z_star is None or not math.isfinite(z_star):
+        if not lower < target < upper:
+            continue
+        z_star = _z_star_from_nearer_tail(
+            target,
+            upper=upper,
+            lower=lower,
+            link=first_chart.link,
+            gap=_gap_below_upper(first_chart.definition),
+        )
+        if z_star is None:
             continue
         kept.append(coords)
         z_values.append(z_star)
@@ -2158,6 +2244,443 @@ def _profile_interval_estimated(
     if not notes:
         return result
     return replace(result, warnings=(*result.warnings, *notes))
+
+
+# ------------------------------------------------------------------------------------------
+# The profile-likelihood band for the fitted curve (``Fit.predict``).
+# ------------------------------------------------------------------------------------------
+#
+# At a severity ``x0`` the band is ``{p : 2 (llf_hat - llf_p) <= chi2_1(level)}``, ``llf_p`` the
+# largest log-likelihood over the curves with ``P(x0) = p``. That constraint is the one a
+# threshold for ``Definition.absolute(p)`` at ``x0`` imposes, so ``llf_p`` is the profile
+# log-likelihood the threshold intervals use, evaluated at ``theta(x0)`` for the level ``p``.
+# Each side is a root in ``p``, searched on the log scale of its distance to the nearer attainable
+# edge: ``d = p - lower_edge`` for the lower bound, ``e = upper_edge - p`` for the upper bound
+# (the edges are the fixed asymptotes, or 0 and 1 for an estimated one). A side whose deviance
+# stays inside the cut-off all the way to its floor is that edge. The floors are where ``p`` stops
+# being resolvable as a float: ``d`` is searched down to ``1e-300`` when the lower edge is 0, and
+# otherwise to ``1e-9`` of the lower edge (``p >= l (1 + 1e-9)`` for a fixed ``l > 0``); ``e`` is
+# searched down to four units of the last place of the upper edge when that edge is the estimated
+# asymptote's 1, and down to ``1e-300`` when the upper asymptote is fixed.
+
+_BAND_LOWER_OFFSET_FLOOR = 1.0e-300
+_BAND_RELATIVE_OFFSET_FLOOR = 1.0e-9
+_BAND_EDGE_ULPS = 4.0
+# Rounding in the root search and in the point estimate, in units of the last place, that the
+# reported band is allowed to absorb when it is widened to contain the estimate.
+_BAND_ESTIMATE_ULPS = 8.0
+
+
+_LOWER_BOUNDARY_PREFIX = (
+    "fit_dose_response: the estimated lower asymptote reached the parameter boundary"
+)
+
+
+def _control_profile_llf(fit: Fit, *, upper: float) -> float | None:
+    """The largest log-likelihood with the zero-severity control's value (the upper asymptote)
+    held at ``upper``: the largest of the refit of the same data with that asymptote fixed (the
+    lower asymptote as in ``fit``), when it ends ``OK``, the ``s -> 0`` step supremum and the
+    ``s -> infinity`` flat supremum, each with the control level held at ``upper``. Where a step
+    between adjacent tested levels beats every fitted curve, or the best fitted curve is flat, the
+    refit does not end ``OK`` and the step and flat suprema are the profile value. Where the
+    refit's estimated lower asymptote ran to the 0 boundary, the data are also refit with the
+    lower asymptote fixed at 0. ``None`` where the refit fails for any other reason, decided on
+    its first reason."""
+    assert fit.params is not None
+    lower_param = fit.params["lower"]
+    cells = _count_cells(fit)
+    severity, successes, trials = _cells_to_arrays(cells)
+    obs_args: dict[str, Any] = {
+        "severity": [c.severity for c in cells],
+        "successes": [c.successes for c in cells],
+        "trials": [c.trials for c in cells],
+    }
+    link = cast(Literal["probit", "logit", "cloglog"], fit.link)
+
+    def refit_with(lower: float | Literal["estimate"]) -> Fit:
+        obs = Observations.from_counts(
+            fit.axis, outcome=fit.outcome, direction="decreasing", **obs_args
+        )
+        return fit_dose_response(obs, model="binomial", link=link, upper=upper, lower=lower)
+
+    try:
+        refit = refit_with(lower_param.value if lower_param.fixed else "estimate")
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+    suprema_args: dict[str, Any] = {
+        "estimate_lower": not lower_param.fixed,
+        "estimate_upper": False,
+        "lower_value": lower_param.value,
+        "upper_value": upper,
+        "scale": fit.axis.scale,
+    }
+    step = _step_supremum_log_likelihood(severity, successes, trials, **suprema_args).value
+    flat = _flat_supremum_log_likelihood(severity, successes, trials, **suprema_args)
+    candidates = [step, flat]
+    if refit.status is Status.OK and refit.params is not None:
+        candidates.append(_llf_hat(refit))
+    else:
+        reason = refit.warnings[0] if refit.warnings else ""
+        if reason == _STEP_PLATEAU_WARNING or reason == _wrong_sign_or_flat_warning(mirrored=False):
+            pass
+        elif not lower_param.fixed and reason.startswith(_LOWER_BOUNDARY_PREFIX):
+            try:
+                at_zero = refit_with(0.0)
+            except (np.linalg.LinAlgError, ValueError):
+                return None
+            if at_zero.status is Status.OK and at_zero.params is not None:
+                candidates.append(_llf_hat(at_zero))
+        else:
+            return None
+    finite = [c for c in candidates if math.isfinite(c)]
+    return max(finite) if finite else None
+
+
+def _profile_band_at(
+    fit: Fit,
+    value: float,
+    *,
+    llf_hat: float,
+    chi2_target: float,
+    counters: dict[str, set[float]],
+) -> tuple[float, float, float, float]:
+    """``(lo, hi, lo_gap, hi_gap)`` at the severity ``value`` of a decreasing, independent
+    binomial fit with an estimated asymptote: the profile band, and each bound's distance to the
+    upper edge, computed without the rounding that the bound itself carries near that edge. Each
+    bound is searched as a distance to its attainable edge, down to the floors stated above.
+    Where the true bound lies below a floor the reported one is the edge or the floor, whichever
+    makes the band wider, and ``counters["floor_lower"]`` / ``counters["floor_upper"]`` record
+    ``value`` for a bound so reported. Raises ``ValueError`` naming ``value`` where the profile
+    cannot be computed."""
+    assert fit.params is not None
+    mu, s = fit.params["mu"].value, fit.params["s"].value
+    lower_param, upper_param = fit.params["lower"], fit.params["upper"]
+    upper, lower = upper_param.value, lower_param.value
+    scale = fit.axis.scale
+    control = scale == "log" and value == 0.0
+    lower_edge = lower if lower_param.fixed else 0.0
+    upper_edge = upper if upper_param.fixed else 1.0
+    theta = 0.0 if control else float(_transform(np.array([value]), scale=scale)[0])
+
+    if control and upper_param.fixed:
+        return upper, upper, 0.0, 0.0
+    if control:
+        # P(0) is the upper asymptote, so the band is the profile interval for it.
+        d_hat = upper - lower_edge
+        e_hat = upper_edge - upper
+    else:
+        f_hat, survival_hat = _cdf_and_survival((theta - mu) / s, fit.link)
+        d_hat = (lower - lower_edge) + (upper - lower) * survival_hat
+        e_hat = (upper_edge - upper) + (upper - lower) * f_hat
+    d_floor = max(_BAND_LOWER_OFFSET_FLOOR, _BAND_RELATIVE_OFFSET_FLOOR * lower_edge)
+    # A fixed upper edge is searched through its distance `gap`, which stays exact however small,
+    # so its floor is the smallest offset; an estimated one only through `p`, which stops
+    # resolving a few units of the last place below the edge.
+    e_floor = (
+        _BAND_LOWER_OFFSET_FLOOR
+        if upper_param.fixed
+        else _BAND_EDGE_ULPS * float(np.spacing(upper_edge))
+    )
+
+    def failure(reason: str) -> ValueError:
+        return ValueError(f"Fit.predict: the profile band at severity {value!r} {reason}")
+
+    if not d_floor + e_floor < upper_edge - lower_edge:
+        raise failure("cannot be computed: the fixed asymptotes leave too narrow a range to search")
+
+    width = upper_edge - lower_edge
+
+    def point(y: float) -> tuple[float, float]:
+        """``(p, gap)`` for the coordinate ``y``, whose distances to the edges are
+        ``width * expit(y)`` and ``width * expit(-y)``: ``p`` is formed from the nearer edge and
+        ``gap = upper_edge - p`` is the distance to the upper edge itself, which ``p`` would
+        have lost near it."""
+        if y < 0.0:
+            p = lower_edge + width * float(expit(y))
+            return p, upper_edge - p
+        gap = width * float(expit(-y))
+        return upper_edge - gap, gap
+
+    def llf_at(y: float, *, exact: bool) -> float | None:
+        p, gap = point(y)
+        if control:
+            return _control_profile_llf(fit, upper=p)
+        definition: Definition = Definition.absolute(p)
+        if upper_param.fixed:
+            # `p` itself may have rounded onto the upper asymptote; it is held strictly below it.
+            below = min(p, float(np.nextafter(upper_edge, -np.inf)))
+            definition = _GapDefinition(kind="absolute", value=below, gap=gap)
+        wall = _WallCurve(fit, definition)
+
+        def count_failed_alternative() -> None:
+            counters["failed"].add(value)
+
+        llf_p = _estimated_profile_llf(
+            theta,
+            fit=fit,
+            definition=definition,
+            on_failed_alternative=count_failed_alternative,
+            llf_hat=None if exact else llf_hat,
+            chi2_target=None if exact else chi2_target,
+            wall=wall,
+        )
+        if wall.raised:
+            counters["wall"].add(value)
+        return llf_p
+
+    def deviance_at(y: float, *, exact: bool = False) -> float | None:
+        llf_p = llf_at(y, exact=exact)
+        if llf_p is None:
+            return None
+        return 2.0 * (llf_hat - llf_p) - chi2_target
+
+    d_start = max(d_hat, d_floor)
+    e_start = max(e_hat, e_floor)
+    # The anchor is the fitted value, taken from the nearer edge so that it keeps its resolution.
+    if d_start <= e_start:
+        y_anchor = math.log(d_start) - math.log(width - d_start)
+    else:
+        y_anchor = math.log(width - e_start) - math.log(e_start)
+    p_anchor = point(y_anchor)[0]
+    g0 = deviance_at(y_anchor, exact=True)
+    if g0 is not None and g0 >= 0.0 and d_hat <= d_floor:
+        # The curve's value is below the smallest offset this search resolves, and already
+        # rejected there: the upper bound lies below that offset, which is reported instead (a
+        # wider band than the exact one), and the lower bound is the edge.
+        counters["floor_upper"].add(value)
+        return lower_edge, p_anchor, width, point(y_anchor)[1]
+    if g0 is not None and g0 >= 0.0 and e_hat <= e_floor:
+        # The mirror image at the upper edge: the lower bound lies above the largest value this
+        # search resolves, which is reported instead, and the upper bound is the edge.
+        counters["floor_lower"].add(value)
+        return p_anchor, upper_edge, point(y_anchor)[1], 0.0
+    if g0 is None or not g0 < 0.0:
+        raise failure(
+            "cannot be computed: the profile deviance at the fitted value did not come out below "
+            f"the chi-square target (g={g0!r}); the inner optimiser may have beaten the reported "
+            "MLE"
+        )
+    if (g0 + chi2_target) / 2.0 < -_NEWTON_DECREMENT_TOLERANCE:
+        raise failure(
+            "cannot be computed: the constrained fit at the fitted value reached a "
+            f"log-likelihood {-(g0 + chi2_target) / 2.0!r} above the reported maximum, so the fit "
+            "is not at its MLE; refit before computing a band"
+        )
+
+    def solve(y_hat: float, y_limit: float, direction: float, edge: float) -> tuple[float, float]:
+        """The bound searched from ``y_hat`` toward ``y_limit`` (``direction`` is ``-1.0`` toward
+        the lower edge and ``+1.0`` toward the upper one); the edge where the deviance stays
+        inside the cut-off all the way to the limit."""
+
+        def g(y: float) -> float | None:
+            return deviance_at(y)
+
+        outcome = _bracket_root(g, y_hat, y_limit, direction)
+        if outcome[0] == "open_limit":
+            counters["floor_lower" if direction < 0.0 else "floor_upper"].add(value)
+            return edge, upper_edge - edge
+        if outcome[0] == "open_failed" or len(outcome) != 3:
+            raise failure(
+                "cannot be computed: the inner fit failed while searching for the bound "
+                f"(at p={point(float(outcome[1]))[0]!r})"
+            )
+        _, a, b = outcome
+
+        def g_or_raise(y: float) -> float:
+            deviance = g(y)
+            if deviance is None:
+                raise _InnerFitFailed(y)
+            return deviance
+
+        try:
+            a, b = _first_sign_change(g_or_raise, a, b, _ESTIMATED_BRACKET_SUBDIVISIONS)
+            root = brentq(g_or_raise, a, b, xtol=1.0e-10, rtol=1.0e-12, maxiter=200)
+        except _InnerFitFailed as failed:
+            raise failure(
+                "cannot be computed: the inner fit failed while solving for the bound "
+                f"(at p={point(failed.theta)[0]!r})"
+            ) from failed
+        return point(root)
+
+    lo, lo_gap = lower_edge, width
+    if d_hat > d_floor:
+        lo, lo_gap = solve(
+            y_anchor, math.log(d_floor) - math.log(width - d_floor), -1.0, lower_edge
+        )
+    hi, hi_gap = upper_edge, 0.0
+    if e_hat > e_floor:
+        hi, hi_gap = solve(y_anchor, math.log(width - e_floor) - math.log(e_floor), 1.0, upper_edge)
+    return lo, hi, lo_gap, hi_gap
+
+
+def _profile_band_estimated(
+    fit: Fit, x: NDArray[np.float64], *, level: float, mirrored: bool = False
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    tuple[str, ...],
+]:
+    """``(estimate, lo, hi, lo_gap, hi_gap, warnings)`` of the profile-likelihood band of a
+    decreasing, independent binomial fit with at least one estimated asymptote, at the severities
+    ``x`` (any shape; the results have its shape).
+
+    Each distinct severity is evaluated once. ``estimate`` is the fitted curve as computed by the
+    point estimate. Where it has rounded onto a fixed asymptote, ``lo`` and ``hi`` are widened to
+    contain it, so ``lo <= estimate <= hi``; elsewhere a bound that misses the estimate by more
+    than a few units of the last place is a failure of the root search and raises. ``lo_gap`` and
+    ``hi_gap`` are the distances from ``lo`` and ``hi`` to the upper edge of the attainable range
+    (the fixed upper asymptote, or 1), kept apart from the bounds so that a caller taking the
+    complement keeps the digits that a bound loses near that edge. A severity whose
+    profile cannot be computed raises ``ValueError`` naming it. ``warnings`` carries the profile
+    machinery's notes (skipped alternative starts, a failed wall refit, a bound reported at a search
+    floor), each naming the severities. ``mirrored`` says the fit is the complement of the outcome
+    the caller reports, so that a note about the lower bound here names the upper side there.
+    """
+    assert fit.params is not None
+    llf_hat = _llf_hat(fit)
+    chi2_target = float(chi2.ppf(level, 1))
+    counters: dict[str, set[float]] = {
+        "failed": set(),
+        "wall": set(),
+        "floor_lower": set(),
+        "floor_upper": set(),
+    }
+    shape = np.shape(x)
+    flat = np.asarray(x, dtype=np.float64).reshape(-1)
+    distinct, inverse = np.unique(flat, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    upper_param, lower_param = fit.params["upper"], fit.params["lower"]
+    estimate = _curve_success_probability(
+        distinct,
+        mu=fit.params["mu"].value,
+        s=fit.params["s"].value,
+        upper=upper_param.value,
+        lower=lower_param.value,
+        scale=fit.axis.scale,
+        link=fit.link,
+    )
+    lo = np.empty_like(distinct)
+    hi = np.empty_like(distinct)
+    lo_gap = np.empty_like(distinct)
+    hi_gap = np.empty_like(distinct)
+    upper_edge = upper_param.value if upper_param.fixed else 1.0
+    for i, value in enumerate(distinct.tolist()):
+        band_lo, band_hi, band_lo_gap, band_hi_gap = _profile_band_at(
+            fit, value, llf_hat=llf_hat, chi2_target=chi2_target, counters=counters
+        )
+        point = float(estimate[i])
+        if band_lo > point:
+            on_lower = lower_param.fixed and point == lower_param.value
+            if not (on_lower or _within_ulps(band_lo, point)):
+                raise _band_misses_estimate(value, "lower", band_lo, point)
+        if band_hi < point:
+            on_upper = upper_param.fixed and point == upper_param.value
+            if not (on_upper or _within_ulps(band_hi, point)):
+                raise _band_misses_estimate(value, "upper", band_hi, point)
+        lo[i] = min(band_lo, point)
+        hi[i] = max(band_hi, point)
+        # The same widening as `lo`, `hi` above, on the distances to the upper edge.
+        lo_gap[i] = max(band_lo_gap, upper_edge - point)
+        hi_gap[i] = min(band_hi_gap, upper_edge - point)
+    notes: list[str] = []
+    if counters["failed"]:
+        notes.append(_predict_failed_alternatives_warning(sorted(counters["failed"])))
+    if counters["wall"]:
+        notes.append(_predict_wall_refit_warning(sorted(counters["wall"])))
+    for key, side in (("floor_lower", "lower"), ("floor_upper", "upper")):
+        if counters[key]:
+            reported_side = ("upper" if side == "lower" else "lower") if mirrored else side
+            notes.append(_predict_floor_warning(sorted(counters[key]), reported_side))
+    return (
+        np.array(estimate[inverse].reshape(shape)),
+        np.array(lo[inverse].reshape(shape)),
+        np.array(hi[inverse].reshape(shape)),
+        np.array(lo_gap[inverse].reshape(shape)),
+        np.array(hi_gap[inverse].reshape(shape)),
+        tuple(notes),
+    )
+
+
+def _within_ulps(a: float, b: float) -> bool:
+    """Whether ``a`` and ``b`` differ by a few units of the last place of the larger at most."""
+    return abs(a - b) <= _BAND_ESTIMATE_ULPS * float(np.spacing(max(abs(a), abs(b))))
+
+
+def _band_misses_estimate(value: float, side: str, bound: float, estimate: float) -> ValueError:
+    return ValueError(
+        f"Fit.predict: the profile band at severity {value!r} has its {side} bound {bound!r} on "
+        f"the wrong side of the fitted value {estimate!r}; the root search did not converge to "
+        "the band, so no band is reported"
+    )
+
+
+def _contain_estimate(
+    x: NDArray[np.float64],
+    estimate: NDArray[np.float64],
+    lo: NDArray[np.float64],
+    hi: NDArray[np.float64],
+    *,
+    fixed_lower: float | None,
+    fixed_upper: float | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """``lo`` and ``hi`` widened to contain ``estimate``, element by element, for a band formed
+    as the complement of another band, where the estimate is ``1 - (1 - a)`` and carries the
+    rounding of that. A bound on the wrong side is clamped to the estimate where the estimate
+    lies on a fixed asymptote up to that rounding (``fixed_lower`` / ``fixed_upper``), or where it
+    misses by at most the spacing of 1.0, the absolute precision of the complemented estimate, or
+    a few units of the last place; any other miss raises ``ValueError`` naming the severity ``x``
+    and the side."""
+    rounding = float(np.spacing(1.0))
+    new_lo = np.array(lo, dtype=np.float64)
+    new_hi = np.array(hi, dtype=np.float64)
+    for index in np.ndindex(new_lo.shape):
+        point = float(estimate[index])
+        low, high = float(new_lo[index]), float(new_hi[index])
+        if low > point:
+            on_lower = fixed_lower is not None and abs(point - fixed_lower) <= rounding
+            if not (on_lower or low - point <= rounding or _within_ulps(low, point)):
+                raise _band_misses_estimate(float(x[index]), "lower", low, point)
+            new_lo[index] = point
+        if high < point:
+            on_upper = fixed_upper is not None and abs(point - fixed_upper) <= rounding
+            if not (on_upper or point - high <= rounding or _within_ulps(high, point)):
+                raise _band_misses_estimate(float(x[index]), "upper", high, point)
+            new_hi[index] = point
+    return new_lo, new_hi
+
+
+def _severities_text(severities: list[float]) -> str:
+    return ", ".join(repr(v) for v in severities)
+
+
+def _predict_failed_alternatives_warning(severities: list[float]) -> str:
+    return (
+        "Fit.predict: alternative start(s) of the profile inner fit raised in the optimiser and "
+        f"were skipped at severity(ies) {_severities_text(severities)}; the profile value there "
+        "is the best of the first run and the alternatives that completed"
+    )
+
+
+def _predict_floor_warning(severities: list[float], side: str) -> str:
+    return (
+        f"Fit.predict: the {side} bound of the band is reported at a search floor, not at a "
+        f"computed root, at severity(ies) {_severities_text(severities)}: the deviance stays "
+        "inside the cut-off up to the edge or the floor, and the true bound lies beyond it. The "
+        f"band's {side} side there is wider than the profile interval, and its distance from "
+        "the estimate is a limit of the search, not a measure of uncertainty"
+    )
+
+
+def _predict_wall_refit_warning(severities: list[float]) -> str:
+    return (
+        "Fit.predict: the refit of the curve with the approaching asymptote fixed at the target "
+        "raised an error (numerical or validation) at severity(ies) "
+        f"{_severities_text(severities)}, so the profile inner fit had no start from it; the "
+        "profile values there are those of the other starts"
+    )
 
 
 # ------------------------------------------------------------------------------------------

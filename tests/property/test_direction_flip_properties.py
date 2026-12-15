@@ -72,6 +72,7 @@ _ASYMPTOTE_CASES: dict[str, tuple[Asymptote, Asymptote]] = {
     "estimate_lower": (1.0, "estimate"),
     "estimate_both": ("estimate", "estimate"),
     "fixed_inner": (0.95, 0.05),
+    "estimate_upper_lower_0_1": ("estimate", 0.1),
 }
 _SWAP = {"mu": "mu", "s": "s", "upper": "lower", "lower": "upper"}
 _ASYMPTOTE_NAMES = frozenset({"upper", "lower"})
@@ -254,24 +255,30 @@ def _assert_predict_bands_mirror(
     inc = increasing.predict(severities, level=_LEVEL)
     dec = decreasing.predict(severities, level=_LEVEL)
 
-    # The band can be nan in an extrapolated tail where the curve rounds onto a fixed 0/1
-    # asymptote. That is a known defect of the band itself; the mirror property still holds there,
-    # so a nan counts as mirrored only when it sits at the same index in both orientations (a nan
-    # on one side only still fails). The point estimate is never nan.
+    # Every fit here is independent, and its band is finite at every severity, extrapolated tails
+    # included: a fixed-asymptote band is the delta method on z, an estimated-asymptote band is a
+    # profile-likelihood interval. A nan on either side fails. The point estimate is never nan.
     assert np.isfinite(inc.estimate).all()
     assert np.isfinite(dec.estimate).all()
+    assert np.isfinite(inc.lo).all() and np.isfinite(inc.hi).all(), (inc.lo, inc.hi)
+    assert np.isfinite(dec.lo).all() and np.isfinite(dec.hi).all(), (dec.lo, dec.hi)
     assert inc.estimate == pytest.approx(1.0 - dec.estimate, rel=_REL, abs=_ABS)
-    assert inc.lo == pytest.approx(1.0 - dec.hi, rel=_REL, abs=_ABS, nan_ok=True)
-    assert inc.hi == pytest.approx(1.0 - dec.lo, rel=_REL, abs=_ABS, nan_ok=True)
-    assert np.array_equal(np.isnan(inc.lo), np.isnan(dec.hi))
-    assert np.array_equal(np.isnan(inc.hi), np.isnan(dec.lo))
-    lo_finite = np.isfinite(inc.lo)
-    hi_finite = np.isfinite(inc.hi)
-    assert (inc.lo[lo_finite] <= inc.estimate[lo_finite]).all()
-    assert (inc.estimate[hi_finite] <= inc.hi[hi_finite]).all()
+    assert inc.lo == pytest.approx(1.0 - dec.hi, rel=_REL, abs=_ABS)
+    assert inc.hi == pytest.approx(1.0 - dec.lo, rel=_REL, abs=_ABS)
+    assert (inc.lo <= inc.estimate).all()
+    assert (inc.estimate <= inc.hi).all()
 
 
-@pytest.mark.parametrize("case", ["fixed_1_0", "estimate_lower", "estimate_both"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fixed_1_0",
+        pytest.param("estimate_lower", marks=pytest.mark.slow),
+        pytest.param("estimate_both", marks=pytest.mark.slow),
+        # Fixed lower > 0: the complement is inexact, so the mirrored bounds must still bracket.
+        pytest.param("estimate_upper_lower_0_1", marks=pytest.mark.slow),
+    ],
+)
 @given(counts=_MANY_LEVELS, scale=st.sampled_from(["log", "linear"]), link=st.sampled_from(_LINKS))
 @settings(max_examples=8, deadline=None)
 def test_predict_on_an_increasing_fit_is_the_mirrored_band_of_the_decreasing_fit(
@@ -280,10 +287,10 @@ def test_predict_on_an_increasing_fit_is_the_mirrored_band_of_the_decreasing_fit
     _assert_predict_bands_mirror(case, counts, scale, link)
 
 
-def test_predict_band_that_is_nan_in_an_extrapolated_tail_is_nan_in_both_orientations() -> None:
-    """Pinned case: an OK estimated-lower cloglog fit whose band is nan at 1.5 x the largest
-    severity, in both orientations. (A parametrized ``case`` cannot be supplied through
-    ``@example``, so the pinned case calls the shared check directly.)"""
+def test_predict_band_at_one_and_a_half_times_the_largest_severity_is_finite_and_mirrored() -> None:
+    """Pinned case: an OK estimated-lower cloglog fit whose delta band was nan at
+    1.5 x the largest severity, in both orientations. (A parametrized ``case`` cannot be
+    supplied through ``@example``, so the pinned case calls the shared check directly.)"""
     counts: Counts = ([1.9, 2.0, 4.32, 12.85, 13.57, 15.32], [12, 25, 38, 50, 63, 76], [80] * 6)
 
     _assert_predict_bands_mirror("estimate_lower", counts, "log", "cloglog", require_ok=True)

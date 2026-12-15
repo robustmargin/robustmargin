@@ -314,9 +314,12 @@ class Prediction:
     Never serialised (``report.py`` does not know this type): it is a throwaway array bundle,
     not a stored result.
 
-    Two band scales are used, chosen by :meth:`Fit.predict` from which asymptotes were
-    estimated -- documented in full on :meth:`Fit.predict` itself, since the choice depends on
-    the ``Fit`` being predicted from, not on this type.
+    The band method is chosen by :meth:`Fit.predict` from the model, the dependence and which
+    asymptotes were estimated -- documented in full on :meth:`Fit.predict` itself, since the
+    choice depends on the ``Fit`` being predicted from, not on this type. On an independent
+    binomial fit with an estimated asymptote the band is a profile-likelihood interval for the
+    curve's value, finite at every severity. On a clustered fit with an estimated asymptote it is
+    a delta-method band on ``logit(P)``, which is ``nan`` or wrong far beyond the tested range.
 
     ``eq``/``hash`` are disabled (unlike every other result dataclass in this package): the
     default dataclass equality would compare ``numpy`` arrays element-by-element and then try to
@@ -347,6 +350,13 @@ class Prediction:
         The band's upper side at each ``severity``. ``estimate <= hi`` everywhere.
     level
         The two-sided confidence level the band was built at, strictly between 0 and 1.
+    warnings
+        Notes the band's computation produced, deduplicated, each starting ``Fit.predict:``:
+        alternative starts of the profile inner fit that raised and were skipped, a failed refit
+        of the approaching-asymptote curve, and the severities where a bound is reported at a
+        search floor rather than at a computed root. ``()`` for every other band (fixed
+        asymptotes, clustered, Gaussian) and for a profile band with none of these. Defaults to
+        ``()``.
     """
 
     severity: NDArray[np.float64]
@@ -354,6 +364,7 @@ class Prediction:
     lo: NDArray[np.float64]
     hi: NDArray[np.float64]
     level: float
+    warnings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for array in (self.severity, self.estimate, self.lo, self.hi):
@@ -852,25 +863,56 @@ class Fit:
             )
 
     def predict(self, severity: ArrayLike, *, level: float = 0.95) -> Prediction:
-        """Evaluate the fitted curve and a delta-method confidence band at each of
-        ``severity``.
+        """Evaluate the fitted curve and a confidence band at each of ``severity``.
 
-        Two band scales are used, depending on which asymptotes this fit estimated:
+        The band method depends on the fit:
 
         - **Both asymptotes fixed:** the delta method is applied to the linear predictor ``z``
           (using ``mu``'s and ``s``'s covariance), then mapped through
           ``P = u - (u - l) * F(z)``. Because ``u`` and ``l`` are constants here, the band is
           guaranteed to stay inside ``(l, u)`` -- not just ``(0, 1)`` -- for every severity.
-        - **Either asymptote estimated:** the delta method is applied to ``logit(P)``, using
-          the gradient of ``logit(P)`` with respect to every *estimated* natural parameter
-          (``mu``, ``s``, and whichever of ``lower``/``upper`` are not fixed), then
-          back-transformed with the logistic function. The band is guaranteed to stay inside
-          ``(0, 1)``, but not inside ``(l, u)`` specifically, since ``l``/``u`` themselves now
-          carry uncertainty.
+        - **Independent binomial fit, either asymptote estimated:** the band at a severity ``x0``
+          is the profile-likelihood interval for ``P(x0)``: the values ``p`` with
+          ``2 * (llf_hat - llf_p) <= chi2_1(level)``, where ``llf_p`` is the largest
+          log-likelihood among the curves with ``P(x0) = p`` (the constrained fit used by the
+          profile intervals of :func:`~robustmargin.threshold`). Each bound is found by a root
+          search on a logarithmic scale of its distance to the nearer attainable edge. Where the
+          deviance stays inside the cut-off all the way to the search floor, the bound is the
+          edge itself: a fixed asymptote's value, or ``0.0`` / ``1.0`` for an estimated one. The
+          band is finite at every severity, including far beyond the tested range, and stays
+          inside the attainable range, up to the rounding of the estimate. The estimate is the
+          fitted curve, unchanged. Where it has rounded onto a fixed asymptote (far in the tail,
+          where the curve is smaller than the rounding of that asymptote), the band's lower side
+          (upper, for an increasing outcome) is that asymptote, so the band is valid there and
+          only wider.
+
+          The search floors, stated for a decreasing outcome (an increasing one swaps the roles
+          of ``lower`` and ``upper``): the distance of the lower bound to a lower edge of 0 is
+          searched down to ``1e-300``, and to a fixed lower asymptote ``l > 0`` down to ``1e-9 * l``
+          (a bound below ``l * (1 + 1e-9)`` is reported at the edge or at that floor, whichever
+          makes the band wider). The distance of the upper bound to a fixed upper asymptote is
+          searched down to ``1e-300``, and to an estimated one, whose edge is 1, down to four
+          units of the last place of 1. Where the bound lies below a floor, the edge or the floor
+          is reported, whichever makes the band wider. Such a bound is a limit of the search, not a
+          measure of uncertainty, and each severity where one occurs is named in a ``warnings``
+          note that starts with ``Fit.predict:`` and names the side.
+        - **Clustered binomial fit with an estimated asymptote:** the delta method on
+          ``logit(P)``, using the gradient of ``logit(P)`` with respect to every *estimated*
+          natural parameter (``mu``, ``s``, and whichever of ``lower``/``upper`` are not fixed)
+          and the cluster-robust covariance, back-transformed with the logistic function, with a
+          Student-t quantile on ``G - 1`` degrees of freedom (``G`` the number of clusters)
+          because a cluster-robust variance with a normal quantile under-covers when ``G`` is
+          small. A profile likelihood is not valid under within-cluster correlation, so this fit
+          keeps the delta band. That band has a tail limitation: far beyond the tested range it
+          is ``nan`` where the curve rounds onto a fixed ``0`` or ``1`` asymptote, and
+          elsewhere on a cloglog link its upper side can be far too wide. The band is also
+          unreliable with few clusters (see ``warnings`` on the fit).
+        - **A clustered fit with both asymptotes fixed** uses the first method with the
+          cluster-robust covariance and the same Student-t quantile.
 
         For an increasing outcome the curve and its band are those of the complementary outcome
-        mapped back (``estimate = 1 - estimate'``, ``lo = 1 - hi'``, ``hi = 1 - lo'``), with the
-        same two band scales.
+        mapped back (``estimate = 1 - estimate'``, ``lo = 1 - hi'``, ``hi = 1 - lo'``), by the
+        same method.
 
         **A Gaussian fit** has one band scale, the response scale: ``estimate +- t * se``, with
         ``se`` the delta-method standard error from the gradient of the curve in the estimated
@@ -878,21 +920,41 @@ class Fit:
         The band is not clipped to any interval. An increasing Gaussian fit is the negation of
         the decreasing fit of the negated response.
 
-        **A clustered fit** (``dependence="clustered"``) builds the same band from its
-        cluster-robust covariance, with a Student-t quantile on ``G - 1`` degrees of freedom
-        (``G`` the number of clusters), because a cluster-robust variance with a normal quantile
-        under-covers when ``G`` is small. The band is unreliable with few clusters (see
-        ``warnings``). Read ``dependence`` to know which
-        covariance a band comes from.
-
         On a log axis, severity ``0.0`` is always the zero-severity control: its estimate
         is ``upper`` exactly (``lower`` for an increasing outcome), never computed through
-        ``log(0)``. It is not a special case for
-        the band, either: it goes through the same computation as every other severity (so
-        ``predict(0)`` and ``predict(1e-12)`` agree), which happens to give a zero-width band
-        there whenever ``upper`` is fixed (perturbing any other parameter cannot move a
-        constant) and a band from ``Var(upper)`` -- correctly propagated through ``logit``, not
-        treated as if it were already on the logit scale -- when ``upper`` is estimated.
+        ``log(0)``. Its band has zero width whenever that asymptote is fixed. When it is
+        estimated, the profile band is the profile interval for that asymptote. The profile
+        log-likelihood at each candidate value is the largest of the refit of the data with the
+        asymptote held there (the other asymptote as in this fit) and the suprema of the limits
+        of the curve (a step between adjacent tested levels, or a flat curve) with the control
+        level held there, which can beat every fitted curve on some data. The delta band on a
+        clustered fit is a band from ``Var(upper)`` correctly propagated through ``logit``. As the
+        severity tends to 0 from above, the band at a positive severity tends to contain the
+        control band, since a curve with a very large scale need not have reached its asymptote
+        there. The band is not continuous at 0: at any fixed positive severity the flat curve
+        sits at the pooled rate, so ``predict(0)`` and ``predict(1e-12)`` need not agree.
+
+        **Coverage.** The profile cut-off is the asymptotic ``chi2_1`` quantile, so coverage is
+        approximate, and the band is pointwise (each severity separately), not simultaneous over
+        a grid. In a simulation of 80 trials at each of five log-spaced severities, the profile
+        band covered between 0.93 and 0.97 at nominal 0.95 on logit and probit links and for
+        increasing outcomes. On a cloglog link, at and beyond the largest tested severity, it
+        can undercover when the observed rate at that severity equals the asymptote the curve
+        approaches (for example zero successes there for a decreasing curve to a lower
+        asymptote of 0): the fit then admits a steep curve, and the side of the band away from
+        that asymptote can be too short. In that design coverage was about 0.92 overall and
+        about 0.75 given such an observed rate, and it was about 0.99 otherwise. Coverage is
+        conditional on the fit being ``OK``.
+
+        **Cost.** On an independent binomial fit with an estimated asymptote each *distinct*
+        severity costs one two-sided profile. On one core that is roughly 0.05 to 3 s for a
+        logit or cloglog fit that estimates the upper asymptote of a decreasing curve and 2 to
+        12 s for probit. It is 8 to 35 s when the estimated asymptote is the one the curve
+        approaches as severity grows (the lower asymptote of a decreasing curve, or the upper
+        of an increasing one), rising with distance beyond the tested range, and 30 to 35 s for
+        the zero-severity control on a log axis. A grid of 20 in-range severities took about
+        23 s, and a grid of 60 can take from about a minute to half an hour. A repeated
+        severity is evaluated once. Every other band is immediate.
 
         Parameters
         ----------
@@ -908,6 +970,9 @@ class Fit:
         Prediction
             ``severity``, ``estimate``, ``lo`` and ``hi`` are ``numpy`` arrays of the same
             shape as the (converted) ``severity`` input; ``lo <= estimate <= hi`` everywhere.
+            ``warnings`` holds the notes of a profile band: skipped alternative starts, a failed
+            refit of the approaching-asymptote curve, and bounds reported at a search floor (empty
+            otherwise).
 
         Raises
         ------
@@ -917,7 +982,15 @@ class Fit:
             severities, in ``cell_estimates``, and no curve or band between them), if ``level`` is
             not finite, is a ``bool``, or
             does not satisfy ``0 < level < 1``, or if ``severity`` is empty or contains a
-            negative or non-finite entry.
+            negative or non-finite entry. Also, on an independent binomial fit with an estimated
+            asymptote, if the profile cannot be computed at some severity: an inner fit fails, no
+            bracket for a bound is found, the constrained fit at the estimate beats the reported
+            maximum, the fixed asymptotes leave too narrow a range to search, or a computed bound
+            misses the estimate by more than 8 units of the last place (outside the widening of a
+            band onto an estimate that has rounded onto a fixed asymptote, and, for an increasing
+            outcome, outside the absolute precision of ``1.0`` that the complemented estimate
+            carries). The message names the
+            severity, and no partial band is returned and no other band is substituted.
         """
         if self.model == "isotonic":
             raise ValueError(
@@ -948,10 +1021,31 @@ class Fit:
             return self._predict_gaussian(x, level=level)
 
         if self.direction == "increasing":
-            mirrored_band = _mirror_fit(self).predict(x, level=level)
-            estimate = 1.0 - mirrored_band.estimate
-            lo = 1.0 - mirrored_band.hi
-            hi = 1.0 - mirrored_band.lo
+            mirror = _mirror_fit(self)
+            assert self.params is not None
+            lower_param = self.params["lower"]
+            estimated_profile = self.dependence == "independent" and not (
+                self.params["upper"].fixed and lower_param.fixed
+            )
+            # Imported here: `intervals` imports this module at its top level.
+            from robustmargin.intervals import _contain_estimate, _profile_band_estimated
+
+            if estimated_profile:
+                # A bound of the complement sits `gap` below its upper edge; the matching bound
+                # here is that gap above this fit's lower edge, which `1 - bound` would round.
+                estimate_m, _, _, lo_gap, hi_gap, band_warnings = _profile_band_estimated(
+                    mirror, x, level=level, mirrored=True
+                )
+                lower_edge = lower_param.value if lower_param.fixed else 0.0
+                lo = lower_edge + hi_gap
+                hi = lower_edge + lo_gap
+            else:
+                mirrored_band = mirror.predict(x, level=level)
+                estimate_m = mirrored_band.estimate
+                band_warnings = mirrored_band.warnings
+                lo = 1.0 - mirrored_band.hi
+                hi = 1.0 - mirrored_band.lo
+            estimate = 1.0 - estimate_m
             if self.axis.scale == "log":
                 # The control is exactly `lower`, not `1 - (1 - lower)`. A fixed `lower` has no
                 # uncertainty there, so its band has zero width; an estimated one keeps its band,
@@ -966,6 +1060,19 @@ class Fit:
                 else:
                     lo = np.where(at_control, np.minimum(lo, lower_param.value), lo)
                     hi = np.where(at_control, np.maximum(hi, lower_param.value), hi)
+            if estimated_profile:
+                # The bounds were formed from distances to the edges, the estimate from the
+                # complement, which rounds; the band is widened to contain the estimate or, if it
+                # misses by more than that rounding, refused.
+                upper_param = self.params["upper"]
+                lo, hi = _contain_estimate(
+                    x,
+                    estimate,
+                    lo,
+                    hi,
+                    fixed_lower=lower_param.value if lower_param.fixed else None,
+                    fixed_upper=upper_param.value if upper_param.fixed else None,
+                )
             # `np.array`: a 0-d result of the arithmetic is a numpy scalar, which cannot be
             # frozen.
             return Prediction(
@@ -974,6 +1081,7 @@ class Fit:
                 lo=np.array(lo),
                 hi=np.array(hi),
                 level=level,
+                warnings=band_warnings,
             )
 
         assert self.params is not None and self.covariance is not None  # status is OK
@@ -984,6 +1092,15 @@ class Fit:
         upper = upper_param.value
         lower = lower_param.value
         covariance = self.covariance
+
+        if self.dependence == "independent" and not (upper_param.fixed and lower_param.fixed):
+            # Imported here: `intervals` imports this module at its top level.
+            from robustmargin.intervals import _profile_band_estimated
+
+            estimate, lo, hi, _, _, band_warnings = _profile_band_estimated(self, x, level=level)
+            return Prediction(
+                severity=x, estimate=estimate, lo=lo, hi=hi, level=level, warnings=band_warnings
+            )
 
         if self.dependence == "clustered":
             assert self.cluster_ids is not None
