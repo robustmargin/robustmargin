@@ -115,6 +115,12 @@ def _fit(design: _Design) -> Any:
     return fit
 
 
+def _clip_inside(value: float, bounds: tuple[float, float]) -> float:
+    lo, hi = bounds
+    margin = 1e-12 * (hi - lo)
+    return min(max(value, lo + margin), hi - margin)
+
+
 def _constrained_llf_at_severity(
     design: _Design, x0: float, p: float, hint: tuple[float, float]
 ) -> float:
@@ -128,10 +134,22 @@ def _constrained_llf_at_severity(
         return -design.llf(u=u, mu=mu, s=s)
 
     u_min = p * (1.0 + 1e-9)
-    start = np.array([log_s_hat, min(max(u_hat, u_min), 1.0)])
+    if u_min >= 1.0:
+        # P(x0) = p needs u >= p; with p this close to 1 no feasible asymptote exists in the box.
+        return -math.inf
+    log_s_bounds = (-7.0, 6.0)
+    u_bounds = (u_min, 1.0)
+    # SciPy rescales the start to the unit box and rejects any entry that rounds just outside it,
+    # so a start on a bound is pulled a relative 1e-12 inside. The search box itself is unchanged.
+    start = np.array(
+        [
+            _clip_inside(log_s_hat, log_s_bounds),
+            _clip_inside(u_hat, u_bounds),
+        ]
+    )
     result = differential_evolution(
         negative,
-        bounds=[(-7.0, 6.0), (u_min, 1.0)],
+        bounds=[log_s_bounds, u_bounds],
         x0=start,
         seed=_SEED,
         popsize=30,
@@ -709,7 +727,7 @@ def test_band_distances_to_each_edge_match_the_oracle(design: _SpecDesign, x0: f
     _assert_band_matches_general(design, band, _oracle_general(design, x0, 0.95))
 
 
-# --- S1: the window where ``1 - r`` cancels ------------------------------------------------------
+# --- the window where ``1 - r`` cancels ------------------------------------------------------
 #
 # The constraint of the profile's inner fit is ``F(z*) = 1 - r`` with ``r = (p - l) / (u - l)``.
 # For ``r`` between about 1e-16 and 1e-12 the subtraction ``1 - r`` keeps too few digits: at

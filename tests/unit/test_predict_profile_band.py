@@ -10,9 +10,10 @@ The previous delta band on logit P was ``nan`` where P rounds onto a fixed 0 or 
 asymptote, and finite but wrong in the cloglog tail (``hi`` = 0.29 where the truth is ~1e-10).
 The reproductions below are those, so every one of them is ``nan`` or wrong on the delta band.
 
-What is *unchanged* is pinned bit-for-bit against values computed on the pre-fix code:
-fixed-asymptote binomial bands, clustered bands (any asymptote spec), Gaussian bands. The pinned
-numbers are literals, so a change to any of those paths breaks a test.
+What is *unchanged* is pinned against values computed on the pre-fix code, to a tight relative
+tolerance that holds across platforms: fixed-asymptote binomial bands, clustered bands (any
+asymptote spec), Gaussian bands. The pinned numbers are literals, so a change to any of those
+paths breaks a test.
 
 Profile calls cost seconds, so the designs are small and the severity lists short.
 """
@@ -528,11 +529,15 @@ def test_fixed_asymptote_and_gaussian_predictions_have_no_warnings() -> None:
     assert _gaussian().predict([2.0, 8.0], level=_LEVEL).warnings == ()
 
 
-# --- unchanged paths, bit-identical to the pre-fix code ----------------------------------------
+# --- unchanged paths, equal to the pre-fix code to a cross-platform tolerance ---------------
 #
-# Each ``_PINNED`` entry was computed on the code before the profile band existed, and is
-# compared with ``np.array_equal`` (``nan`` equal to ``nan``). Python's ``repr`` of a float
-# round-trips, so the literals below are the exact doubles.
+# Each ``_PINNED`` entry was computed on the code before the profile band existed. Python's
+# ``repr`` of a float round-trips, so the literals are the exact doubles from the machine that
+# recorded them. Last-bit differences in BLAS, ``exp`` and ``log1p`` between platforms move the
+# fitted parameters by a few ulp, so values are compared with a relative tolerance rather than
+# bit for bit: ``nan`` positions must match, and the exact 0.0 / 1.0 edges must stay exact.
+# Fits that go through an optimizer (estimated asymptote, Gaussian) stop at a gradient
+# tolerance of 1e-10 and can land a little differently across platforms, so they get 1e-8.
 
 
 def _fixed_log_probit() -> Fit:
@@ -789,17 +794,34 @@ _PINNED: dict[str, tuple[list[float], list[float], list[float]]] = {
 }
 
 
+_OPTIMIZER_FITS = {"clustered_probit_upper", "clustered_cloglog_both", "gaussian"}
+
+
+def _assert_close_across_platforms(actual: Any, expected: list[float], rtol: float) -> None:
+    got = np.asarray(actual, dtype=float)
+    want = np.asarray(expected, dtype=float)
+    assert got.shape == want.shape
+    assert np.array_equal(np.isnan(got), np.isnan(want))
+    edge = (want == 0.0) | (want == 1.0)
+    assert np.array_equal(got[edge], want[edge])
+    keep = ~np.isnan(want) & ~edge
+    np.testing.assert_allclose(got[keep], want[keep], rtol=rtol, atol=0.0)
+
+
 @pytest.mark.parametrize("name", sorted(_BUILDERS))
-def test_unchanged_path_band_is_bit_identical_to_the_pre_fix_code(name: str) -> None:
+def test_unchanged_path_band_matches_the_pre_fix_values_to_a_cross_platform_tolerance(
+    name: str,
+) -> None:
     fit = _BUILDERS[name]()
     assert fit.status is Status.OK
 
     prediction = fit.predict(_PINNED_SEVERITY[name], level=_LEVEL)
 
+    rtol = 1e-8 if name in _OPTIMIZER_FITS else 1e-12
     estimate, lo, hi = _PINNED[name]
-    assert np.array_equal(prediction.estimate, np.array(estimate), equal_nan=True)
-    assert np.array_equal(prediction.lo, np.array(lo), equal_nan=True)
-    assert np.array_equal(prediction.hi, np.array(hi), equal_nan=True)
+    _assert_close_across_platforms(prediction.estimate, estimate, rtol)
+    _assert_close_across_platforms(prediction.lo, lo, rtol)
+    _assert_close_across_platforms(prediction.hi, hi, rtol)
 
 
 @pytest.mark.parametrize("name", ["clustered_probit_upper", "clustered_cloglog_both"])

@@ -118,7 +118,7 @@ _FIXED_LOWER_EVENTS = {
 def test_increasing_fit_with_positive_fixed_lower_band_contains_estimate_in_baseline_tail(
     lower: float, link: Literal["probit", "logit", "cloglog"], severity: float
 ) -> None:
-    """Regression (review defect B2): the increasing fit's bounds are built from the mirror's
+    """Regression: the increasing fit's bounds are built from the mirror's
     gaps as ``l + gap`` while the estimate is ``1 - estimate_mirror``; the widening to the
     estimate happens on the mirror scale and did not survive the complement, giving
     ``lo = hi = l`` with the estimate one ulp off (``hi < estimate`` for l = 0.3, ``lo > estimate``

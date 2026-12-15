@@ -2,9 +2,11 @@
 
 On an independent binomial fit with an estimated asymptote, ``predict`` replaced the delta band
 by a profile-likelihood band. The ``estimate`` is the fitted curve and must not move: the
-literals below were computed on the code before the profile band existed, and are compared with
-``np.array_equal`` (bit-identical). Python's ``repr`` of a float round-trips, so each literal is
-the exact double.
+literals below were computed on the code before the profile band existed. Python's ``repr`` of a
+float round-trips, so each literal is the exact double from the machine that recorded it. The
+fit is an optimizer fit (BFGS then a Newton polish, gradient tolerance 1e-10), so values are
+compared with ``rtol=1e-8`` rather than bit for bit, which would pin one platform's BLAS and
+``exp``/``log1p`` rounding. Exact 0.0 estimates must stay exactly 0.0.
 
 The severity lists include far-tail values where the curve is smaller than the smallest double
 and the estimate is exactly ``0.0``; the band there is built around that rounded value, never by
@@ -92,9 +94,14 @@ _CASES = {
 
 
 @pytest.mark.parametrize("name", sorted(_CASES))
-def test_profile_path_estimate_is_bit_identical_to_the_pre_profile_code(name: str) -> None:
+def test_profile_path_estimate_matches_the_pre_profile_values_to_a_cross_platform_tolerance(
+    name: str,
+) -> None:
     build, severity, expected = _CASES[name]
 
     prediction = build().predict(severity, level=0.95)
 
-    assert np.array_equal(prediction.estimate, np.array(expected))
+    got = np.asarray(prediction.estimate, dtype=float)
+    want = np.asarray(expected, dtype=float)
+    assert np.array_equal(got == 0.0, want == 0.0)
+    np.testing.assert_allclose(got, want, rtol=1e-8, atol=0.0)
