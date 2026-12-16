@@ -2209,10 +2209,13 @@ def test_alternatives_still_run_at_the_estimate_and_where_the_first_run_is_outsi
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Assumes: as in the test above. The sign shortcut must not remove the alternatives where the
-    first run's ``g >= 0`` (the profile may be higher than the first run found, so the sign is
+    first run's ``g >= 1`` (the profile may be higher than the first run found, so the sign is
     not settled) or at the estimate (where the value feeds the interval's centre). Oracle: the
     first run's log-likelihood as above; those evaluations make more than one ``_bfgs_fit``
-    call."""
+    call. Evaluations with ``g`` within 1 of zero are excluded: near the interval's edge the sign
+    of ``g`` is decided by the last bits of the optimiser output (the shortcut compares the better
+    of the first run and its Newton polish, the oracle only the first run), so either outcome is
+    correct there. The margin of 1 mirrors the ``g < -1`` margin of the test above."""
     fit = _m2_decreasing_fit()
     definition = Definition.absolute(0.3)
     control = threshold(fit, definition=definition, interval_method="profile", level=_LEVEL)
@@ -2226,8 +2229,9 @@ def test_alternatives_still_run_at_the_estimate_and_where_the_first_run_is_outsi
     at_estimate = [
         runs for theta, runs in records if abs(theta - control.value) <= 1.0e-9 * (1.0 + abs(theta))
     ]
-    outside = [runs for _, runs in records if runs and 2.0 * (llf_hat - runs[0]) - _CHI2 >= 0.0]
-    assert at_estimate and outside
+    outside = [runs for _, runs in records if runs and 2.0 * (llf_hat - runs[0]) - _CHI2 >= 1.0]
+    assert at_estimate, "no evaluation at the estimate"
+    assert outside, "no evaluation had a first run clearly outside the interval"
     for runs in at_estimate + outside:
         assert len(runs) > 1
 
