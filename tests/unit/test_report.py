@@ -576,7 +576,7 @@ def _non_required_key_cases() -> list[tuple[str, str]]:
         node = _schema_node(type_name)
         required = set(_as_str_list(node["required"]))
         properties = set(_as_dict(node["properties"]))
-        cases.extend((type_name, key) for key in properties - required)
+        cases.extend((type_name, key) for key in sorted(properties - required))
     return cases
 
 

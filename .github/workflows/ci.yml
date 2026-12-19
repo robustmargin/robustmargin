@@ -32,6 +32,9 @@ jobs:
   test:
     name: test (py${{ matrix.python-version }}, ${{ matrix.deps }})
     runs-on: ubuntu-latest
+    # A full run takes up to about three hours; the limit stops a hung job well before
+    # GitHub's six-hour default.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       # Four jobs, not a 3x2 cross product. The minimum-versions entry is Python 3.11 only
