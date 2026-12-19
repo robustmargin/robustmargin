@@ -7,7 +7,7 @@ minor release may change the public API, and every such change carries a migrati
 
 ## [Unreleased]
 
-## [0.5.0] — 2026-12-17
+## [0.5.0] — 2026-12-19
 
 ### Added
 - **`Prediction.warnings`**, a tuple of strings and the last field of `Prediction`, default `()`.
