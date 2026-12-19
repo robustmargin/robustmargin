@@ -187,6 +187,10 @@ class Threshold:
     fraction of the fitted range. A value outside the nonzero tested range carries the
     ``EXTRAPOLATED: `` warning described below.
 
+    **A crossing outside the representable severity range is unreachable.** After the closed-form
+    solve, a crossing at or below zero on a linear axis, or beyond the float range on a log axis,
+    is reported as ``UNREACHABLE`` with a warning naming the solved transformed-axis value.
+
     **An isotonic fit has no curve to solve.** Its threshold is where the piecewise-linear
     interpolant of ``fit.cell_estimates`` over the tested severities first reaches the target, on
     the axis scale (``log x`` on a log axis, where the zero-severity control has no coordinate and
@@ -1307,6 +1311,26 @@ def threshold(
             value = math.exp(theta_hat) if view.axis.scale == "log" else theta_hat
         else:
             theta_hat, value = solve_value(view, target=inputs.target)
+        if value == math.inf and view.axis.scale == "log":
+            # Only a log axis can overflow: `solve_value` maps `math.exp` overflow to infinity.
+            collected_warnings.append(
+                f"threshold: the solved crossing on the transformed axis, {theta_hat!r}, is not "
+                "representable as a finite severity -- it lies beyond the largest representable "
+                "severity on this log axis, far above the highest tested severity, so no value "
+                "is reported. Reported as UNREACHABLE"
+            )
+            return _unreachable_threshold(
+                fit, definition=definition, level=level, warnings=collected_warnings
+            )
+        if value == 0.0 and view.axis.scale == "log":
+            collected_warnings.append(
+                f"threshold: the solved crossing on the transformed axis, {theta_hat!r}, lies "
+                "below the smallest representable positive severity on this log axis, far below "
+                "the lowest tested severity, so no value is reported. Reported as UNREACHABLE"
+            )
+            return _unreachable_threshold(
+                fit, definition=definition, level=level, warnings=collected_warnings
+            )
         if value <= 0.0:
             # A linear axis can solve to a crossing at or below zero severity. Severity is
             # non-negative (`Threshold` enforces it), so such a crossing is not reachable on the

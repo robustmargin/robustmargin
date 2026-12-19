@@ -116,7 +116,9 @@ class Status(StrEnum):
         ``Definition``. Either the target lies at or below 0 or at or above 1, which no
         binomial performance curve crosses, whatever the fit's status; or, on a converged fit,
         it lies outside the fitted curve's range (at or beyond one of the asymptotes); or, on a
-        linear axis, the fitted curve crosses it only at or below zero severity.
+        linear axis, the fitted curve crosses it only at or below zero severity; or, on a log
+        axis, the solved crossing lies beyond the largest, or below the smallest positive,
+        representable severity.
     FAILS_AT_BASELINE
         The zero-severity control, and the lowest nonzero severity when there is one, both
         confidently fail the criterion by exact one-sided tests, and no nonzero severity
