@@ -414,7 +414,9 @@ def solve_value(fit: Fit, *, target: float) -> tuple[float, float]:
     -------
     tuple[float, float]
         ``(theta_hat, value)``: ``theta_hat`` on the transformed axis, ``value`` on the natural
-        severity scale.
+        severity scale. On a log axis only, ``value`` is ``math.inf`` when ``theta_hat`` exceeds
+        the logarithm of the largest float, and ``0.0`` when it is below the logarithm of the
+        smallest positive float (``math.exp`` underflows); neither is a usable severity.
     """
     assert fit.params is not None
     mu = fit.params["mu"].value
@@ -424,7 +426,11 @@ def solve_value(fit: Fit, *, target: float) -> tuple[float, float]:
     z_star = _z_star(fit.link, upper=upper, lower=lower, target=target)
     assert z_star is not None, "solve_value: target must be reachable; the caller must check first"
     theta_hat = mu + s * z_star
-    return theta_hat, _to_natural(theta_hat, scale=fit.axis.scale)
+    try:
+        # Only a log axis can overflow: the linear natural scale is the identity.
+        return theta_hat, _to_natural(theta_hat, scale=fit.axis.scale)
+    except OverflowError:
+        return theta_hat, math.inf
 
 
 def _theta_gradient(

@@ -7,6 +7,20 @@ minor release may change the public API, and every such change carries a migrati
 
 ## [Unreleased]
 
+### Fixed
+- **A log-axis crossing outside the float range is `UNREACHABLE`, not an `OverflowError`.** A
+  converged, nearly flat fit can solve to a crossing `theta_hat` on the log axis above
+  `log(sys.float_info.max)` (about 709.78), where `exp(theta_hat)` has no finite value.
+  `threshold()` raised a bare `OverflowError: math range error` there, whatever the interval
+  method. It now returns `status=UNREACHABLE` with no value or bounds and a warning that names
+  `theta_hat` and says the crossing lies beyond the largest representable severity.
+  - The mirror case, `theta_hat` below about -745, where `exp` underflows to `0.0`, was already
+    `UNREACHABLE`. Its warning said the curve crosses "at or below the axis origin" at severity 0,
+    which is false on a log axis. The warning now says the crossing lies below the smallest
+    representable positive severity. The status, value and bounds are unchanged.
+  - Migration: code that caught `OverflowError` from `threshold()` should test for
+    `Status.UNREACHABLE` instead. No returned number changes.
+
 ## [0.5.0] — 2026-12-19
 
 ### Added
